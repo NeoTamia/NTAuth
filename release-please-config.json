@@ -59,16 +59,16 @@
       "component": "web",
       "release-type": "node"
     },
-    "packages/api-client": {
-      "component": "api-client",
+    "apps/worker": {
+      "component": "worker",
       "release-type": "node"
     },
-    "packages/contracts": {
-      "component": "contracts",
+    "packages/elysia-auth": {
+      "component": "elysia-auth",
       "release-type": "node"
     },
-    "packages/database": {
-      "component": "database",
+    "packages/permissions": {
+      "component": "permissions",
       "release-type": "node"
     }
   },

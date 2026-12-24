@@ -19,16 +19,27 @@
     "typecheck": "bun check"
   },
   "dependencies": {
+    "@better-auth/core": "catalog:",
+    "@better-auth/drizzle-adapter": "catalog:",
+    "@better-auth/oauth-provider": "catalog:",
+    "@better-auth/utils": "catalog:",
+    "@better-fetch/fetch": "catalog:",
     "@elysia/cors": "catalog:",
     "@elysia/openapi": "catalog:",
     "@neotamia/ntauth-contracts": "workspace:*",
     "@neotamia/ntauth-database": "workspace:*",
+    "@neotamia/ntauth-observability": "workspace:*",
+    "@neotamia/permissions": "workspace:*",
+    "better-auth": "catalog:",
+    "better-call": "catalog:",
     "drizzle-orm": "catalog:",
     "elysia": "catalog:",
+    "jose": "catalog:",
     "typebox": "catalog:"
   },
   "devDependencies": {
     "@neotamia/ntauth-config": "workspace:*",
+    "@neotamia/ntauth-test-utils": "workspace:*",
     "@neotamia/nook-run": "catalog:",
     "@types/bun": "catalog:",
     "typescript": "catalog:"

@@ -32,6 +32,18 @@ for (const [catalogName, catalog] of Object.entries(workspaces.catalogs ?? {})) 
     if (name !== alias) allow(alias, `catalog:${catalogName}`);
   }
 }
+// Packages allowed one extra copy of the same version, resolved against different optional peers,
+// because the workspace that pulls the extra copy never imports it. Keep each reason explicit.
+const peerVariantExceptions: Record<string, string> = {
+  // better-auth (apps/api) declares vue as an optional peer for its unused Vue client; Bun resolves it
+  // against TypeScript 7 while apps/web resolves vue against the TypeScript 6 alias of the Vue compiler.
+  vue: "optional peer of better-auth, never imported by the API",
+};
+for (const name of Object.keys(peerVariantExceptions)) {
+  const declared = versions.get(name);
+  const variants = Array.from(declared ?? [], version => `${version} (peer variant)`);
+  for (const variant of variants) declared?.add(variant);
+}
 const installed = readdirSync("node_modules/.bun");
 
 const duplicates = [...versions]

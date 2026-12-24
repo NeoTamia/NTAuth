@@ -2,12 +2,12 @@ name: OCI images
 
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, rewrite/v2]
   workflow_dispatch:
   push:
     # Release Please tags each component on its own (api-v1.2.0, web-v0.4.0). Only the app whose
-    # tag was pushed is published; library tags (contracts-v*, database-v*) publish no image.
-    tags: ["api-v*", "web-v*"]
+    # tag was pushed is published; package tags (permissions-v*, elysia-auth-v*) publish no image.
+    tags: ["api-v*", "web-v*", "worker-v*"]
 
 permissions:
   contents: read
@@ -41,7 +41,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             echo "value=[\"${GITHUB_REF_NAME%%-v*}\"]" >> "$GITHUB_OUTPUT"
           else
-            echo 'value=["api", "web"]' >> "$GITHUB_OUTPUT"
+            echo 'value=["api", "web", "worker"]' >> "$GITHUB_OUTPUT"
           fi
 
   publish:

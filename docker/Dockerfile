@@ -4,10 +4,14 @@ WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
 COPY apps/api/package.json ./apps/api/
 COPY apps/web/package.json ./apps/web/
+COPY apps/worker/package.json ./apps/worker/
 COPY packages/api-client/package.json ./packages/api-client/
 COPY packages/config/package.json ./packages/config/
 COPY packages/contracts/package.json ./packages/contracts/
 COPY packages/database/package.json ./packages/database/
+COPY packages/elysia-auth/package.json ./packages/elysia-auth/
+COPY packages/observability/package.json ./packages/observability/
+COPY packages/permissions/package.json ./packages/permissions/
 COPY packages/test-utils/package.json ./packages/test-utils/
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY . .
@@ -29,6 +33,15 @@ COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
 COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrations
 USER bun
 EXPOSE 8080
+CMD ["bun", "dist/index.js"]
+
+FROM workspace AS worker-build
+RUN bun --filter @neotamia/ntauth-worker build
+
+FROM runtime AS worker
+COPY --from=worker-build --chown=bun:bun /app/apps/worker/dist ./dist
+USER bun
+EXPOSE 8081
 CMD ["bun", "dist/index.js"]
 
 FROM workspace AS web-build

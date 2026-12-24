@@ -13,10 +13,14 @@ USER bun
 COPY --chown=bun:bun package.json bun.lock bunfig.toml ./
 COPY --chown=bun:bun apps/api/package.json ./apps/api/
 COPY --chown=bun:bun apps/web/package.json ./apps/web/
+COPY --chown=bun:bun apps/worker/package.json ./apps/worker/
 COPY --chown=bun:bun packages/api-client/package.json ./packages/api-client/
 COPY --chown=bun:bun packages/config/package.json ./packages/config/
 COPY --chown=bun:bun packages/contracts/package.json ./packages/contracts/
 COPY --chown=bun:bun packages/database/package.json ./packages/database/
+COPY --chown=bun:bun packages/elysia-auth/package.json ./packages/elysia-auth/
+COPY --chown=bun:bun packages/observability/package.json ./packages/observability/
+COPY --chown=bun:bun packages/permissions/package.json ./packages/permissions/
 COPY --chown=bun:bun packages/test-utils/package.json ./packages/test-utils/
 # Every workspace gets a node_modules directory, even without dependencies, so that its volume
 # mount point is owned by bun rather than root. The devcontainer remaps bun to the host UID
@@ -25,5 +29,5 @@ RUN --mount=type=cache,target=/home/bun/.bun/install/cache,uid=1000,gid=1000 \
     bun install --frozen-lockfile --ignore-scripts \
     && for workspace in apps/* packages/*; do mkdir -p "$workspace/node_modules"; done \
     && chmod -R a+rwX node_modules apps/*/node_modules packages/*/node_modules
-EXPOSE 3000 8080
+EXPOSE 3000 8080 8081
 CMD ["sleep", "infinity"]

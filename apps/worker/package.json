@@ -1,0 +1,28 @@
+{
+  "name": "@neotamia/ntauth-worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/index.ts --outdir dist --target bun",
+    "dev": "nook-run -- bun --watch src/index.ts",
+    "start": "bun dist/index.js",
+    "test:coverage": "bun test --coverage tests/unit tests/integration",
+    "test:integration": "bun test tests/integration",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntauth-database": "workspace:*",
+    "@neotamia/ntauth-observability": "workspace:*",
+    "nodemailer": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntauth-config": "workspace:*",
+    "@neotamia/ntauth-test-utils": "workspace:*",
+    "@neotamia/nook-run": "catalog:",
+    "@types/bun": "catalog:",
+    "@types/nodemailer": "catalog:",
+    "typescript": "catalog:"
+  }
+}

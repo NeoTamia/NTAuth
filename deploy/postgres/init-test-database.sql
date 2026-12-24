@@ -1,1 +1,1 @@
-CREATE DATABASE app_test OWNER app;
+CREATE DATABASE ntauth_test OWNER ntauth;

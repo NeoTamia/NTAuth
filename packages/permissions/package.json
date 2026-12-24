@@ -1,0 +1,36 @@
+{
+  "name": "@neotamia/permissions",
+  "version": "0.0.0",
+  "description": "Framework-independent IAM policy validation and deny-first evaluation for NeoTamia services.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTAuth.git",
+    "directory": "packages/permissions"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "bun build src/index.ts --outdir dist --target browser --format esm --dts",
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "devDependencies": {
+    "@neotamia/ntauth-config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}

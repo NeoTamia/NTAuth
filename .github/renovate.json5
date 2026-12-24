@@ -28,5 +28,18 @@
       matchPackageNames: ["drizzle-orm", "drizzle-kit"],
       allowedVersions: "!/-[0-9a-f]{7,}$/",
     },
+    {
+      // SEC-13: NTAuth reads Better Auth internals (signed oauth_query, code payload, refresh hash)
+      // through one module whose contract tests pin the exact version. Upgrades are manual and move
+      // every Better Auth package together, after regenerating the schema (bunx auth@<version> generate).
+      matchPackageNames: [
+        "better-auth",
+        "better-call",
+        "@better-auth/**",
+        "@better-fetch/fetch",
+        "auth",
+      ],
+      enabled: false,
+    },
   ],
 }

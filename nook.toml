@@ -1,6 +1,8 @@
 # Nook workspace for the Turbo runner: `bun run dev` starts Turbo through
 # `nook-run --runner`, and each app's `dev` script joins the session through
 # `nook-run`. Each app keeps its own nook.toml for a standalone `bun run dev`.
+# Local URLs: https://web.ntauth.localhost, https://api.ntauth.localhost,
+# https://worker.ntauth.localhost.
 format_version = 2
 name = "ntauth"
 
@@ -9,16 +11,22 @@ id = "api"
 dir = "apps/api"
 
 [apps.env]
-# Nook rejects cyclic references, so the API cannot reference `${web.url}`
-# while the web app references the API. Allow every app in this namespace,
-# including worktree-isolated copies.
-CORS_ORIGINS = "https://*.ntauth.localhost"
+# The browser only talks to the web origin: Nitro proxies /api/** and /.well-known/** to the API,
+# so the issuer and the trusted origin are the web URL. Nook rejects cyclic references and the web
+# app already references the API, so these stay literal (override them in nook.local.toml for an
+# isolated worktree).
+AUTH_BASE_URL = "https://web.ntauth.localhost/api/auth"
+TRUSTED_ORIGINS = "https://web.ntauth.localhost"
 
 [[apps]]
 id = "web"
 dir = "apps/web"
 
 [apps.env]
-# Server-side rendering calls the API directly; the browser uses its route.
+# Server-side rendering and the dev proxy call the API directly.
 NUXT_API_BASE_URL = "${api.upstream}"
-NUXT_PUBLIC_API_BASE_URL = "${api.url}"
+NUXT_PUBLIC_ORIGIN = "https://web.ntauth.localhost"
+
+[[apps]]
+id = "worker"
+dir = "apps/worker"

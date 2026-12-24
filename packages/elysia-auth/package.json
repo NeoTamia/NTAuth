@@ -1,0 +1,44 @@
+{
+  "name": "@neotamia/elysia-auth",
+  "version": "0.0.0",
+  "description": "Elysia plugin that verifies NTAuth access tokens and evaluates NTAuth IAM policies.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTAuth.git",
+    "directory": "packages/elysia-auth"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "bun build src/index.ts --outdir dist --target bun --format esm --dts --external elysia --external jose --external @neotamia/permissions",
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/permissions": "workspace:*",
+    "jose": "catalog:"
+  },
+  "peerDependencies": {
+    "elysia": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntauth-config": "workspace:*",
+    "@types/bun": "catalog:",
+    "elysia": "catalog:",
+    "typescript": "catalog:"
+  }
+}
