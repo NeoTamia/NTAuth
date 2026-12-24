@@ -16,7 +16,8 @@
     "LICENSE"
   ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./fixtures": "./fixtures/policies.ts"
   },
   "publishConfig": {
     "access": "public",
