@@ -117,6 +117,7 @@
       "name": "@neotamia/ntauth-contracts",
       "version": "0.0.0",
       "dependencies": {
+        "@neotamia/permissions": "workspace:*",
         "typebox": "catalog:",
       },
       "devDependencies": {
