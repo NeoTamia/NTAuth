@@ -1,155 +1,138 @@
-import { cors } from "@elysiajs/cors";
-import { Elysia } from "elysia";
+import { cors } from "@elysia/cors";
+import { openapi } from "@elysia/openapi";
+import {
+  ApiProblemSchema,
+  CreateTodoSchema,
+  TodoIdParamsSchema,
+  TodoListSchema,
+  TodoSchema,
+  UpdateTodoSchema,
+} from "@neotamia/ntauth-contracts";
+import type { TodoRepository } from "@neotamia/ntauth-database";
+import { Type } from "typebox";
+import { Elysia, NotFound, ParseError, ValidationError, problem, setupTypebox } from "elysia";
+import { version } from "../package.json";
+import { log } from "./logger";
 
-import type { createAuditEventRoutes } from "./audit-events";
-import type { createInvitationRoutes } from "./invitations";
-import type { createEffectivePolicyRoutes } from "./effective-policies";
-import type { createIamCatalogRoutes } from "./iam-catalog";
-import type { createIamAttachmentRoutes } from "./iam-attachments";
-import type { createIamPolicyRoutes } from "./iam-policies";
-import type { createDiscoveryRoutes } from "./auth/discovery";
-import type { createEmailVerificationRoutes } from "./email-verification";
-import type { createMfaRoutes } from "./mfa";
-import type { createOrganizationRoutes } from "./organizations";
-import type { createPasswordRoutes } from "./passwords";
-import type { createSigningKeyRoutes } from "./signing-keys";
-import type { createServiceGrantRoutes } from "./service-grants";
-import type { createUserRoutes } from "./users";
-import type { RequestRateLimiter } from "./rate-limit";
-import type { ApiObservability } from "./observability";
+// Routes use the shared TypeBox contracts instead of Elysia's `t`, so a bundled build would drop
+// Elysia's implicit TypeBox registration and fail to compile validated routes.
+setupTypebox();
 
-export type ReadinessChecks = {
-  postgres: () => Promise<void>;
-  redis: () => Promise<void>;
-};
+export interface AppDependencies {
+  corsOrigins: (string | RegExp)[];
+  isDatabaseReady: () => Promise<boolean>;
+  todos: TodoRepository;
+}
 
-type AuthHandler = (request: Request) => Promise<Response> | Response;
+const todoNotFound = { code: "TODO_NOT_FOUND", title: "Todo not found" } as const;
 
-const available = async () => undefined;
-const apiSecurityHeaders = {
-  "content-security-policy":
-    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  "cross-origin-resource-policy": "same-origin",
-  "permissions-policy": "camera=(), geolocation=(), microphone=()",
-  "referrer-policy": "no-referrer",
-  "x-content-type-options": "nosniff",
-  "x-frame-options": "DENY",
-} as const;
+// Scalar reference at /openapi and the OpenAPI 3.1 document at /openapi/json, built from the route schemas.
+const docs = openapi({ documentation: { info: { title: "Monorepo template API", version } } });
 
-export const createApp = (
-  options: {
-    auditEventRoutes?: ReturnType<typeof createAuditEventRoutes>;
-    authHandler?: AuthHandler;
-    corsOrigins?: string[];
-    discoveryRoutes?: ReturnType<typeof createDiscoveryRoutes>;
-    emailVerificationRoutes?: ReturnType<typeof createEmailVerificationRoutes>;
-    effectivePolicyRoutes?: ReturnType<typeof createEffectivePolicyRoutes>;
-    invitationRoutes?: ReturnType<typeof createInvitationRoutes>;
-    iamAttachmentRoutes?: ReturnType<typeof createIamAttachmentRoutes>;
-    iamCatalogRoutes?: ReturnType<typeof createIamCatalogRoutes>;
-    iamPolicyRoutes?: ReturnType<typeof createIamPolicyRoutes>;
-    mfaRoutes?: ReturnType<typeof createMfaRoutes>;
-    organizationRoutes?: ReturnType<typeof createOrganizationRoutes>;
-    observability?: ApiObservability;
-    passwordRoutes?: ReturnType<typeof createPasswordRoutes>;
-    requestLimiter?: RequestRateLimiter;
-    readiness?: ReadinessChecks;
-    signingKeyRoutes?: ReturnType<typeof createSigningKeyRoutes>;
-    serviceGrantRoutes?: ReturnType<typeof createServiceGrantRoutes>;
-    userRoutes?: ReturnType<typeof createUserRoutes>;
-  } = {},
-) => {
-  const routes = new Elysia();
-
-  if (options.auditEventRoutes) routes.use(options.auditEventRoutes);
-  if (options.authHandler) routes.mount(options.authHandler);
-  if (options.discoveryRoutes) routes.use(options.discoveryRoutes);
-  if (options.emailVerificationRoutes) routes.use(options.emailVerificationRoutes);
-  if (options.effectivePolicyRoutes) routes.use(options.effectivePolicyRoutes);
-  if (options.invitationRoutes) routes.use(options.invitationRoutes);
-  if (options.iamAttachmentRoutes) routes.use(options.iamAttachmentRoutes);
-  if (options.iamCatalogRoutes) routes.use(options.iamCatalogRoutes);
-  if (options.iamPolicyRoutes) routes.use(options.iamPolicyRoutes);
-  if (options.mfaRoutes) routes.use(options.mfaRoutes);
-  if (options.organizationRoutes) routes.use(options.organizationRoutes);
-  if (options.passwordRoutes) routes.use(options.passwordRoutes);
-  if (options.signingKeyRoutes) routes.use(options.signingKeyRoutes);
-  if (options.serviceGrantRoutes) routes.use(options.serviceGrantRoutes);
-  if (options.userRoutes) routes.use(options.userRoutes);
+export function createApp(dependencies: AppDependencies) {
+  const requests = new WeakMap<Request, { requestId: string; startedAt: number }>();
+  // RFC 9457 problem document (application/problem+json). `type` is the kebab-case slug of `code`.
+  const problemOf = <const Status extends number, const Code extends string, const Extension extends object = {}>(
+    request: Request,
+    status: Status,
+    { code, title }: { code: Code; title: string },
+    extension?: Extension
+  ) =>
+    problem(status, {
+      ...extension,
+      type: code.toLowerCase().replaceAll("_", "-"),
+      code,
+      title,
+      requestId: requests.get(request)?.requestId,
+    });
 
   return new Elysia()
     .onRequest(({ request, set }) => {
-      const requestId = options.observability?.begin(request);
-      if (requestId) set.headers["x-request-id"] = requestId;
+      const requestId = crypto.randomUUID();
+      requests.set(request, { requestId, startedAt: performance.now() });
+      set.headers["x-request-id"] = requestId;
     })
-    .onRequest(({ request }) => options.requestLimiter?.check(request))
-    .onAfterHandle(({ request, response, set }) =>
-      options.requestLimiter?.observe(
-        request,
-        response instanceof Response
-          ? response.status
-          : typeof set.status === "number"
-            ? set.status
-            : 200,
-      ),
-    )
-    .onAfterHandle(({ set }) => {
-      for (const [name, value] of Object.entries(apiSecurityHeaders)) set.headers[name] = value;
+    .onError(({ error, request }) => {
+      // Response validation failures (status 500) are server bugs and fall through to the generic error.
+      if (error instanceof ValidationError && error.status === 422) {
+        // Keep where validation failed; Elysia's other diagnostics echo the request and stay out.
+        const { payload } = error;
+        const location = "property" in payload ? { on: payload.on, property: payload.property } : {};
+        return problemOf(request, 422, { code: "VALIDATION_ERROR", title: "Invalid request" }, location);
+      }
+      if (error instanceof ParseError)
+        return problemOf(request, 400, { code: "PARSE_ERROR", title: "Invalid request body" });
+      if (error instanceof NotFound) return problemOf(request, 404, { code: "NOT_FOUND", title: "Route not found" });
+      log("error", "request.failed", {
+        requestId: requests.get(request)?.requestId,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
+      return problemOf(request, 500, { code: "INTERNAL_ERROR", title: "Internal server error" });
     })
-    .onAfterHandle(({ request, response, set }) =>
-      options.observability?.finish(
-        request,
-        response instanceof Response
-          ? response.status
-          : typeof set.status === "number"
-            ? set.status
-            : 200,
-      ),
-    )
+    .onAfterResponse(({ request, responseValue, route, set }) => {
+      const context = requests.get(request);
+      log("info", "request.completed", {
+        requestId: context?.requestId,
+        method: request.method,
+        route: route ?? "unmatched",
+        status:
+          responseValue instanceof Response ? responseValue.status : typeof set.status === "number" ? set.status : 200,
+        durationMs: Math.round(performance.now() - (context?.startedAt ?? performance.now())),
+      });
+    })
     .use(
       cors({
-        allowedHeaders: [
-          "authorization",
-          "content-type",
-          "if-none-match",
-          "x-ntauth-totp",
-          "x-request-id",
-        ],
-        exposeHeaders: [
-          "content-disposition",
-          "etag",
-          "location",
-          "www-authenticate",
-          "x-ntauth-export-truncated",
-        ],
-        origin: options.corsOrigins,
-      }),
+        origin: dependencies.corsOrigins,
+        exposeHeaders: ["x-request-id"],
+        // @elysia/cors 2 no longer allows credentials by default; keep the 1.x response headers.
+        credentials: true,
+      })
     )
-    .get("/health", () => ({ status: "ok" }))
-    .get(
-      "/metrics",
-      () =>
-        new Response(options.observability?.renderMetrics() ?? "", {
-          headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
-        }),
-    )
-    .get("/ready", async ({ set }) => {
-      const checks = options.readiness ?? { postgres: available, redis: available };
-      const [postgres, redis] = await Promise.allSettled([checks.postgres(), checks.redis()]);
-      const status = {
-        postgres: postgres.status === "fulfilled" ? "available" : "unavailable",
-        redis: redis.status === "fulfilled" ? "available" : "unavailable",
-      } as const;
-
-      if (postgres.status === "rejected") options.observability?.dependencyUnavailable("postgres");
-      if (redis.status === "rejected") options.observability?.dependencyUnavailable("redis");
-
-      if (postgres.status === "rejected" || redis.status === "rejected") {
-        set.status = 503;
-        return { checks: status, status: "not_ready" as const };
-      }
-
-      return { checks: status, status: "ready" as const };
+    .use(docs)
+    .get("/health", () => ({ status: "ok" as const }))
+    .get("/ready", async ({ request }) => {
+      const ready = await dependencies.isDatabaseReady();
+      return ready
+        ? { status: "ready" as const }
+        : problemOf(request, 503, { code: "NOT_READY", title: "Database unavailable" });
     })
-    .mount(routes.handle);
-};
+    .group("/api/v1/todos", app =>
+      app
+        .get("/", { response: TodoListSchema }, () => dependencies.todos.list())
+        .get(
+          "/:id",
+          { params: TodoIdParamsSchema, response: { 200: TodoSchema, 404: ApiProblemSchema } },
+          async ({ params, request }) =>
+            (await dependencies.todos.findById(params.id)) ?? problemOf(request, 404, todoNotFound)
+        )
+        .post("/", { body: CreateTodoSchema, response: { 201: TodoSchema } }, async ({ body, status }) =>
+          status(201, await dependencies.todos.create({ title: body.title.trim() }))
+        )
+        .patch(
+          "/:id",
+          {
+            body: UpdateTodoSchema,
+            params: TodoIdParamsSchema,
+            response: { 200: TodoSchema, 404: ApiProblemSchema },
+          },
+          async ({ body, params, request }) => {
+            const todo = await dependencies.todos.update(params.id, {
+              ...body,
+              ...(body.title === undefined ? {} : { title: body.title.trim() }),
+            });
+            return todo ?? problemOf(request, 404, todoNotFound);
+          }
+        )
+        .delete(
+          "/:id",
+          { params: TodoIdParamsSchema, response: { 204: Type.Void(), 404: ApiProblemSchema } },
+          async ({ params, request, status }) =>
+            (await dependencies.todos.remove(params.id))
+              ? status(204, undefined)
+              : problemOf(request, 404, todoNotFound)
+        )
+    );
+}
+
+// The web app and other clients import this type through the declarations `bun run build` writes.
+export type App = ReturnType<typeof createApp>;

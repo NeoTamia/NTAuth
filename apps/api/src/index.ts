@@ -1,50 +1,60 @@
-import { materializeSecretFiles, parseApiEnvironment } from "@neotamia/config";
-
+export type { App } from "./app";
+import { createDatabase, createTodoRepository, runMigrations } from "@neotamia/ntauth-database";
+import { sql } from "drizzle-orm";
 import { createApp } from "./app";
-import { createRuntime } from "./runtime";
+import { loadApiEnv } from "./env";
+import { log } from "./logger";
 
-const environment = parseApiEnvironment(
-  await materializeSecretFiles(process.env, ["BETTER_AUTH_SECRET", "DATABASE_URL", "REDIS_URL"]),
-);
-const runtime = createRuntime(environment);
+const env = await loadApiEnv();
+const { client, db } = createDatabase(env.databaseUrl);
 const app = createApp({
-  auditEventRoutes: runtime.auditEventRoutes,
-  authHandler: runtime.authHandler,
-  corsOrigins: environment.CORS_ORIGINS,
-  discoveryRoutes: runtime.discoveryRoutes,
-  effectivePolicyRoutes: runtime.effectivePolicyRoutes,
-  emailVerificationRoutes: runtime.emailVerificationRoutes,
-  invitationRoutes: runtime.invitationRoutes,
-  iamAttachmentRoutes: runtime.iamAttachmentRoutes,
-  iamCatalogRoutes: runtime.iamCatalogRoutes,
-  iamPolicyRoutes: runtime.iamPolicyRoutes,
-  mfaRoutes: runtime.mfaRoutes,
-  organizationRoutes: runtime.organizationRoutes,
-  observability: runtime.observability,
-  passwordRoutes: runtime.passwordRoutes,
-  readiness: runtime.readiness,
-  requestLimiter: runtime.requestLimiter,
-  serviceGrantRoutes: runtime.serviceGrantRoutes,
-  signingKeyRoutes: runtime.signingKeyRoutes,
-  userRoutes: runtime.userRoutes,
-}).listen({
-  hostname: environment.API_HOST,
-  port: environment.API_PORT,
+  corsOrigins: env.corsOrigins,
+  todos: createTodoRepository(db),
+  isDatabaseReady: async () => {
+    try {
+      await db.execute(sql`select 1`);
+      return true;
+    } catch {
+      return false;
+    }
+  },
 });
 
-runtime.observability.event("info", "api_ready", {
-  host: app.server?.hostname,
-  port: app.server?.port,
-});
+try {
+  log("info", "migrations.started");
+  await runMigrations(env.databaseUrl);
+  log("info", "migrations.completed");
+  // Elysia 2 compiles routes asynchronously and calls back only once the server is listening.
+  app.listen({ hostname: env.host, port: env.port }, () =>
+    log("info", "server.started", { host: env.host, port: env.port })
+  );
+} catch (error) {
+  log("error", "startup.failed", {
+    errorType: error instanceof Error ? error.name : "UnknownError",
+  });
+  await client.end();
+  process.exit(1);
+}
 
 let stopping = false;
-const stop = async (signal: string) => {
+async function shutdown(): Promise<void> {
   if (stopping) return;
   stopping = true;
-  runtime.observability.event("info", "api_stopping", { signal });
-  await app.stop();
-  await runtime.close();
-};
+  const deadline = setTimeout(() => process.exit(1), 25_000);
+  deadline.unref();
+  try {
+    await app.stop();
+    await client.end({ timeout: 5 });
+    log("info", "server.stopped");
+  } catch {
+    log("error", "shutdown.failed");
+    process.exitCode = 1;
+  } finally {
+    clearTimeout(deadline);
+  }
+  // `bun --watch` keeps the process alive after its event loop drains.
+  process.exit();
+}
 
-process.once("SIGINT", () => void stop("SIGINT"));
-process.once("SIGTERM", () => void stop("SIGTERM"));
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);

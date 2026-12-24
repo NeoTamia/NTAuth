@@ -1,105 +1,120 @@
-import { describe, expect, it } from "bun:test";
-import { createStructuredLogger, MetricsRegistry } from "@neotamia/observability";
+import { describe, expect, mock, test } from "bun:test";
+import type { TodoRepository } from "@neotamia/ntauth-database";
 import { createApp } from "@/app";
-import { createApiObservability } from "@/observability";
 
-describe("health endpoints", () => {
-  it("reports the process as healthy", async () => {
-    const response = await createApp().handle(new Request("http://localhost/health"));
+const createdAt = new Date("2026-08-23T10:00:00.000Z");
+const todo = {
+  id: "89a26784-421d-4ad2-8072-3a926109de8e",
+  title: "Ship the template",
+  completed: false,
+  createdAt,
+  updatedAt: createdAt,
+};
+
+function repository(): TodoRepository {
+  return {
+    create: mock(async () => todo),
+    findById: mock(async () => todo),
+    list: mock(async () => [todo]),
+    update: mock(async () => todo),
+    remove: mock(async () => true),
+  };
+}
+
+describe("API", () => {
+  test("reports liveness", async () => {
+    const app = createApp({
+      corsOrigins: [],
+      isDatabaseReady: async () => true,
+      todos: repository(),
+    });
+    const response = await app.handle(new Request("http://localhost/health"));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
   });
 
-  it("correlates requests and exposes Prometheus metrics", async () => {
-    const observability = createApiObservability({
-      logger: createStructuredLogger("api", () => undefined),
-      metrics: new MetricsRegistry(),
-    });
-    const app = createApp({ observability });
-    const response = await app.handle(
-      new Request("http://localhost/health", { headers: { "x-request-id": "health-check-1" } }),
-    );
-    expect(response.headers.get("x-request-id")).toBe("health-check-1");
-
-    const metrics = await app.handle(new Request("http://localhost/metrics"));
-    expect(metrics.headers.get("content-type")).toContain("text/plain");
-    expect(await metrics.text()).toContain("ntauth_http_requests_total");
-  });
-
-  it("reports the process as ready", async () => {
-    const response = await createApp().handle(new Request("http://localhost/ready"));
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      checks: { postgres: "available", redis: "available" },
-      status: "ready",
-    });
-  });
-
-  it("reports every partial readiness failure without leaking its cause", async () => {
-    const secretError = "postgres://user:secret@database/ntauth";
-    const response = await createApp({
-      readiness: {
-        postgres: async () => {
-          throw new Error(secretError);
-        },
-        redis: async () => undefined,
-      },
-    }).handle(new Request("http://localhost/ready"));
-
-    expect(response.status).toBe(503);
-    const body = await response.text();
-    expect(JSON.parse(body)).toEqual({
-      checks: { postgres: "unavailable", redis: "available" },
-      status: "not_ready",
-    });
-    expect(body).not.toContain(secretError);
-  });
-});
-
-describe("auth handler", () => {
-  it("mounts Better Auth without shadowing service endpoints", async () => {
+  test("returns a validated todo list", async () => {
     const app = createApp({
-      authHandler: (request) => Response.json({ path: new URL(request.url).pathname }),
-      corsOrigins: ["http://localhost:3000"],
+      corsOrigins: [],
+      isDatabaseReady: async () => true,
+      todos: repository(),
+    });
+    const response = await app.handle(new Request("http://localhost/api/v1/todos/"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      { ...todo, createdAt: createdAt.toISOString(), updatedAt: createdAt.toISOString() },
+    ]);
+  });
+
+  describe("errors are RFC 9457 problems", () => {
+    const missingId = "00000000-0000-4000-8000-000000000000";
+
+    async function problemFor(request: Request, todos: Partial<TodoRepository> = {}) {
+      const app = createApp({
+        corsOrigins: [],
+        isDatabaseReady: async () => false,
+        todos: { ...repository(), ...todos },
+      });
+      const response = await app.handle(request);
+      expect(response.headers.get("content-type")).toStartWith("application/problem+json");
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body.requestId).toBe(response.headers.get("x-request-id") ?? "missing");
+      return { status: response.status, body };
+    }
+
+    test("for a missing todo", async () => {
+      const { status, body } = await problemFor(new Request(`http://localhost/api/v1/todos/${missingId}`), {
+        findById: mock(async () => null),
+      });
+      expect(status).toBe(404);
+      expect(body).toMatchObject({
+        type: "todo-not-found",
+        code: "TODO_NOT_FOUND",
+        title: "Todo not found",
+        status: 404,
+      });
     });
 
-    const authResponse = await app.handle(
-      new Request("http://localhost/api/auth/get-session", {
-        headers: { origin: "http://localhost:3000" },
-      }),
-    );
-    expect(authResponse.status).toBe(200);
-    expect(await authResponse.json()).toEqual({ path: "/api/auth/get-session" });
-    expect(authResponse.headers.get("access-control-allow-origin")).toBe("http://localhost:3000");
+    test("for an invalid body, with where it failed", async () => {
+      const { status, body } = await problemFor(
+        new Request("http://localhost/api/v1/todos/", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "" }),
+        })
+      );
+      expect(status).toBe(422);
+      expect(body).toMatchObject({ code: "VALIDATION_ERROR", status: 422, on: "body", property: "/title" });
+      expect(body).not.toHaveProperty("found");
+    });
 
-    const healthResponse = await app.handle(new Request("http://localhost/health"));
-    expect(healthResponse.status).toBe(200);
-    expect(await healthResponse.json()).toEqual({ status: "ok" });
-    expect(healthResponse.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(healthResponse.headers.get("x-content-type-options")).toBe("nosniff");
-  });
-});
+    test("for an unparsable body and an unknown route", async () => {
+      const parse = await problemFor(
+        new Request("http://localhost/api/v1/todos/", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{",
+        })
+      );
+      expect(parse).toMatchObject({ status: 400, body: { code: "PARSE_ERROR", type: "parse-error" } });
+      const route = await problemFor(new Request("http://localhost/nope"));
+      expect(route).toMatchObject({ status: 404, body: { code: "NOT_FOUND", type: "not-found" } });
+    });
 
-describe("browser API boundary", () => {
-  it("permits the explicit headers used by authenticated MFA requests", async () => {
-    const response = await createApp({ corsOrigins: ["http://localhost:3000"] }).handle(
-      new Request("http://localhost/api/v1/organizations", {
-        headers: {
-          "access-control-request-headers": "content-type,x-ntauth-totp,x-request-id",
-          "access-control-request-method": "GET",
-          origin: "http://localhost:3000",
-        },
-        method: "OPTIONS",
-      }),
-    );
-    expect(response.status).toBe(204);
-    expect(response.headers.get("access-control-allow-origin")).toBe("http://localhost:3000");
-    expect(response.headers.get("access-control-allow-headers")).toBe(
-      "authorization, content-type, if-none-match, x-ntauth-totp, x-request-id",
-    );
-    expect(response.headers.get("access-control-expose-headers")).toBe(
-      "content-disposition, etag, location, www-authenticate, x-ntauth-export-truncated",
-    );
-    expect(response.headers.get("access-control-allow-credentials")).toBe("true");
+    test("for an unavailable database", async () => {
+      const ready = await problemFor(new Request("http://localhost/ready"));
+      expect(ready).toMatchObject({ status: 503, body: { code: "NOT_READY" } });
+    });
+
+    test("without leaking unexpected errors", async () => {
+      const { status, body } = await problemFor(new Request("http://localhost/api/v1/todos/"), {
+        list: mock(async () => {
+          throw new Error("connection string leaked");
+        }),
+      });
+      expect(status).toBe(500);
+      expect(body).toMatchObject({ code: "INTERNAL_ERROR", title: "Internal server error" });
+      expect(JSON.stringify(body)).not.toContain("leaked");
+    });
   });
 });

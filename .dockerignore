@@ -1,6 +1,8 @@
+.devcontainer
 .git
 .github
-.turbo
+compose*.yaml
+docker
 **/.nuxt
 **/.output
 **/.turbo
@@ -10,5 +12,8 @@
 .env.*
 !.env.example
 coverage
-node_modules
-Youtrack.md
+playwright-report
+test-results
+
+apps/api/migrations
+deploy/secrets
