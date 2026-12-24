@@ -178,6 +178,9 @@
     "packages/test-utils": {
       "name": "@neotamia/ntauth-test-utils",
       "version": "0.0.0",
+      "dependencies": {
+        "@neotamia/ntauth-contracts": "workspace:*",
+      },
       "devDependencies": {
         "@neotamia/ntauth-config": "workspace:*",
         "@types/bun": "catalog:",

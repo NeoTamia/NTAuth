@@ -7,7 +7,12 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
     "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntauth-contracts": "workspace:*"
   },
   "devDependencies": {
     "@neotamia/ntauth-config": "workspace:*",
