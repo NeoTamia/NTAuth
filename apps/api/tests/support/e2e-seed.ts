@@ -10,7 +10,19 @@
 //   never depends on the consent or the grants another test left behind;
 // - S8: the user E2E_USER_EMAIL with no membership.
 // Every user signs in with E2E_USER_PASSWORD.
-import { createKeyring, schema, withTransaction, type Database } from "@neotamia/ntauth-database";
+//
+// E2E_SEED_TARGET=development seeds DATABASE_URL instead of TEST_DATABASE_URL: the development
+// database, for the run on the Nook stack (playwright.nook.config.ts). The seed empties it only when it holds
+// nothing but its own fixtures, so real development data is never wiped.
+import {
+  createDatabase,
+  createKeyring,
+  runMigrations,
+  schema,
+  withTransaction,
+  type Database,
+  type DatabaseConnection,
+} from "@neotamia/ntauth-database";
 import {
   createAttachment,
   createCatalogEntry,
@@ -23,7 +35,10 @@ import {
   grantTestPlatformAdmin,
   insertTestMembership,
   insertTestUser,
+  resetDatabase,
 } from "@neotamia/ntauth-database/test-support";
+import { RedisClient } from "bun";
+import { sql } from "drizzle-orm";
 import { hashPassword } from "better-auth/crypto";
 import { bootstrap } from "../../src/cli/bootstrap";
 import { loadApiEnv } from "../../src/env";
@@ -32,6 +47,15 @@ export const E2E_ORGANIZATIONS = {
   acme: { id: "0b6f3c2e-6a51-4d0e-9a54-000000000a01", name: "Acme", slug: "acme" },
   beta: { id: "0b6f3c2e-6a51-4d0e-9a54-000000000b02", name: "Beta", slug: "beta" },
 } as const;
+
+/** Organization of each project's account journeys (P3, P5, P10), owned by `owner.<project>`. */
+export const E2E_PROJECT_ORGANIZATIONS = {
+  chromium: "0b6f3c2e-6a51-4d0e-9a54-000000000c01",
+  mobile: "0b6f3c2e-6a51-4d0e-9a54-000000000c02",
+} as const;
+
+/** Account journeys of lot L6 on real data, one user each per project. */
+export const E2E_ACCOUNT_USERS = ["profile", "password", "sessions", "mfa", "reset"] as const;
 
 /** Users per Playwright project: `<scenario>.<project>@e2e.test`. */
 export const E2E_PROJECTS = ["chromium", "mobile"] as const;
@@ -80,7 +104,40 @@ const rpOrigin = required("E2E_RP_ORIGIN");
 const env = await loadApiEnv();
 const keyring = createKeyring(required("DATA_ENCRYPTION_KEYS"));
 
-const { client, db } = await createTestDatabase({ max: 2 });
+/** The target database, migrated and emptied; refuses a database with data of its own. */
+async function targetDatabase(): Promise<DatabaseConnection> {
+  if (process.env.E2E_SEED_TARGET !== "development") return createTestDatabase({ max: 2 });
+  const url = required("DATABASE_URL");
+  await runMigrations(url);
+  const connection = createDatabase(url, { max: 2 });
+  const foreign = await connection.db.execute<{ count: number }>(
+    sql`select count(*)::int as count from "user" where email not like '%@e2e.test' and email <> ${required("E2E_USER_EMAIL")}`
+  );
+  if ((foreign[0]?.count ?? 0) > 0) {
+    await connection.client.end();
+    throw new Error("DATABASE_URL holds accounts that are not E2E fixtures: refusing to empty it");
+  }
+  await resetDatabase(connection.db);
+  // The development Redis keeps rate-limit counters between runs: drop those only (`ntauth:rl:*`),
+  // so a rerun starts from fresh limits without touching anything else in Redis.
+  const redis = new RedisClient(required("REDIS_URL"));
+  try {
+    let cursor = "0";
+    do {
+      const [next, keys] = (await redis.send("SCAN", [cursor, "MATCH", "ntauth:rl:*", "COUNT", "500"])) as [
+        string,
+        string[],
+      ];
+      if (keys.length > 0) await redis.send("DEL", keys);
+      cursor = next;
+    } while (cursor !== "0");
+  } finally {
+    redis.close();
+  }
+  return connection;
+}
+
+const { client, db } = await targetDatabase();
 try {
   const passwordHash = await hashPassword(password);
   const [firstProject, ...otherProjects] = E2E_PROJECTS;
@@ -132,6 +189,37 @@ try {
         }
       });
     }
+  }
+
+  for (const project of E2E_PROJECTS) {
+    const organizationId = E2E_PROJECT_ORGANIZATIONS[project];
+    await db
+      .insert(schema.organizations)
+      .values({ id: organizationId, name: `Orga ${project}`, slug: `orga-${project}` });
+    const members = [
+      ["owner", "Olivia Owner", "owner"],
+      ["member1", "Bruno Membre", "member"],
+      ["member2", "Chloé Membre", "member"],
+    ] as const;
+    for (const [key, name, role] of members) {
+      const userId = await userWithPassword(db, `${key}.${project}@e2e.test`, name, passwordHash);
+      await insertTestMembership(db, { organizationId, userId, role });
+    }
+    for (const key of E2E_ACCOUNT_USERS) {
+      await userWithPassword(db, `${key}.${project}@e2e.test`, `Alice ${key}`, passwordHash);
+    }
+    // P2: a platform administrator not enrolled yet, and one enrolled for the step-up journey.
+    await grantTestPlatformAdmin(
+      db,
+      await userWithPassword(db, `padmin.${project}@e2e.test`, "Paul Admin", passwordHash)
+    );
+    const stepUp = await userWithPassword(db, `stepup.${project}@e2e.test`, "Sacha Admin", passwordHash);
+    await grantTestPlatformAdmin(db, stepUp);
+    await db.insert(schema.mfaEnrollments).values({
+      userId: stepUp,
+      encryptedSecret: keyring.encrypt("totp", required("E2E_ADMIN_TOTP_SECRET")),
+      verifiedAt: new Date(),
+    });
   }
 
   await userWithPassword(db, required("E2E_USER_EMAIL"), "Alice E2E", passwordHash);

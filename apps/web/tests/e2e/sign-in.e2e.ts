@@ -37,10 +37,10 @@ test("S8 a wrong password shows one non-enumerating message", async ({ page }) =
   await expect(page.getByRole("alert")).toHaveText("Email ou mot de passe incorrect.");
 });
 
-test("S8 an external redirect parameter is never followed", async ({ page }) => {
+test("S8 an external redirect parameter is never followed", async ({ page }, testInfo) => {
   await open(page, "/sign-in?redirect=//evil.example.test");
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Mot de passe").fill(password);
   await page.getByRole("button", { name: "Se connecter" }).click();
-  await expect(page).toHaveURL(/127\.0\.0\.1:58100\/account$/);
+  await expect(page).toHaveURL(`${testInfo.project.use.baseURL}/account`);
 });

@@ -58,11 +58,11 @@ function base32Decode(value: string): Buffer {
   return Buffer.from(bytes.map(byte => Number.parseInt(byte, 2)));
 }
 
-/** RFC 6238 code of the seeded admins' secret at `at` (SHA-1, 6 digits, 30 s). */
-export function totp(at = Date.now()): string {
+/** RFC 6238 code (SHA-1, 6 digits, 30 s) of the seeded admins' secret, or of `secret`. */
+export function totp(at = Date.now(), secret = process.env.E2E_ADMIN_TOTP_SECRET ?? ""): string {
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
-  const digest = createHmac("sha1", base32Decode(process.env.E2E_ADMIN_TOTP_SECRET ?? ""))
+  const digest = createHmac("sha1", base32Decode(secret.replaceAll(/\s/g, "").toUpperCase()))
     .update(counter)
     .digest();
   const offset = (digest.at(-1) ?? 0) & 0x0f;
@@ -77,4 +77,39 @@ export function watchCsp(page: Page): string[] {
     if (message.type() === "error" && /Content Security Policy/i.test(message.text())) violations.push(message.text());
   });
   return violations;
+}
+
+/** Organization of the account journeys of the running project (e2e-seed.ts). */
+export function projectOrganization(testInfo: TestInfo): string {
+  return testInfo.project.name === "mobile"
+    ? "0b6f3c2e-6a51-4d0e-9a54-000000000c02"
+    : "0b6f3c2e-6a51-4d0e-9a54-000000000c01";
+}
+
+const MAILPIT = process.env.E2E_MAILPIT_URL ?? "http://127.0.0.1:8025";
+
+/**
+ * The first link matching `pattern` in the newest email Mailpit received for `to`: the real
+ * outbox, worker and SMTP path (the shared Mailpit of the development machine).
+ */
+export async function emailedLink(to: string, pattern: RegExp, timeoutMs = 30_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const search = (await (
+      await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`)
+    ).json()) as {
+      messages?: { ID: string }[];
+    };
+    const id = search.messages?.[0]?.ID;
+    if (id) {
+      const message = (await (await fetch(`${MAILPIT}/api/v1/message/${id}`)).json()) as {
+        Text?: string;
+        HTML?: string;
+      };
+      const link = `${message.Text ?? ""}\n${message.HTML ?? ""}`.match(pattern)?.[0];
+      if (link) return link.replaceAll("&amp;", "&");
+    }
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  throw new Error(`no email for ${to}`);
 }

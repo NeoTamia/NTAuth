@@ -10,6 +10,7 @@ const apiPort = 58180;
 const webPort = 58100;
 const resourcePort = 58190;
 const rpPort = 58143;
+const workerPort = 58181;
 const apiBaseURL = `http://127.0.0.1:${apiPort}`;
 const webBaseURL = `http://127.0.0.1:${webPort}`;
 const issuer = `${webBaseURL}/api/auth`;
@@ -97,6 +98,26 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 240_000,
       url: `${webBaseURL}/signed-out`,
+    },
+    {
+      // The real outbox: invitation and reset emails go to the shared Mailpit (127.0.0.1:1025).
+      command: "bun apps/worker/src/index.ts",
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        WORKER_HOST: "127.0.0.1",
+        WORKER_PORT: String(workerPort),
+        DATABASE_URL: databaseURL,
+        DATA_ENCRYPTION_KEYS: process.env.E2E_DATA_ENCRYPTION_KEYS,
+        SMTP_HOST: process.env.E2E_SMTP_HOST ?? "127.0.0.1",
+        SMTP_PORT: process.env.E2E_SMTP_PORT ?? "1025",
+        SMTP_SECURE: "false",
+        SMTP_FROM: "NTAuth E2E <no-reply@e2e.test>",
+        OUTBOX_POLL_INTERVAL_MS: "200",
+      },
+      reuseExistingServer: false,
+      timeout: 120_000,
+      url: `http://127.0.0.1:${workerPort}/ready`,
     },
     {
       // Lot L5's resource server: `@neotamia/elysia-auth` against the web origin (JWKS and policies).
