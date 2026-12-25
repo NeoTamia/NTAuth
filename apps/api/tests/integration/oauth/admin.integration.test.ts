@@ -4,7 +4,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystem
 import { DomainError, schema } from "@neotamia/ntauth-database";
 import { NTSCOUT_CLIENT_ID } from "@neotamia/ntauth-database/repositories/oauth";
 import { DAY, HOUR } from "@neotamia/ntauth-test-utils";
+import { symmetricDecrypt } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
+import { importJWK, SignJWT } from "jose";
 import { oauthBindingOf } from "@/auth/oauth";
 import { ensureSigningKey } from "@/auth/oauth/signing-keys";
 import type { Runtime } from "@/runtime";
@@ -315,13 +317,13 @@ describe("signing keys", () => {
     );
   });
 
-  test("P9 emergency rotation: new key signs at once, the old token stays valid, the old key leaves after 24 h", async () => {
+  test("P9 scheduled rotation: new key signs at once, the old token stays valid, the old key leaves after 24 h", async () => {
     const before = await freshTokens();
     const oldKid = String(decodeJwt(before.access_token).header.kid);
     const admin = await elevatedAdmin(runtime, fixture.admin);
     const rotated = await admin.post<{ previousKid: string | null; currentKid: string }>(
       "/api/v1/oauth/signing-keys/rotate",
-      { reason: "emergency" }
+      { reason: "scheduled" }
     );
     expect(rotated.status).toBe(200);
     expect(rotated.body.previousKid).toBe(oldKid);
@@ -330,7 +332,12 @@ describe("signing keys", () => {
       .select()
       .from(schema.auditEvents)
       .where(eq(schema.auditEvents.action, "oauth.signing_key.rotated"));
-    expect(event?.metadata).toEqual({ reason: "emergency", previousKid: oldKid, currentKid: rotated.body.currentKid });
+    expect(event?.metadata).toEqual({
+      reason: "scheduled",
+      previousKid: oldKid,
+      currentKid: rotated.body.currentKid,
+      withdrawnKeys: 0,
+    });
 
     const after = await freshTokens();
     expect(decodeJwt(after.access_token).header.kid).toBe(rotated.body.currentKid);
@@ -345,6 +352,74 @@ describe("signing keys", () => {
     const later = await backend(runtime).get<{ keys: { kid: string }[] }>("/api/auth/jwks");
     expect(later.body.keys.map(key => key.kid)).not.toContain(oldKid);
     expect(later.body.keys.map(key => key.kid)).toContain(rotated.body.currentKid);
+  });
+
+  test("SEC-35 V2-03 emergency rotation withdraws the compromised key at once", async () => {
+    // One published key, whatever the previous tests rotated.
+    await runtime.connection.db.delete(schema.jwks);
+    await ensureSigningKey(runtime.auth, oauth());
+    const before = await freshTokens();
+    const oldKid = String(decodeJwt(before.access_token).header.kid);
+    // The leak: the private part of the live key, decrypted from its row.
+    const [row] = await runtime.connection.db.select().from(schema.jwks).where(eq(schema.jwks.id, oldKid));
+    const context = await runtime.auth.$context;
+    const leaked = (await importJWK(
+      JSON.parse(await symmetricDecrypt({ key: context.secretConfig, data: JSON.parse(String(row?.privateKey)) })),
+      "ES256"
+    )) as CryptoKey;
+    const forge = () => {
+      const iat = Math.floor(Date.now() / 1000);
+      return new SignJWT({
+        ...decodeJwt(before.access_token).payload,
+        jti: crypto.randomUUID().replaceAll("-", ""),
+        iat,
+        exp: iat + 900,
+      })
+        .setProtectedHeader({ alg: "ES256", typ: "at+jwt", kid: oldKid })
+        .sign(leaked);
+    };
+    const policies = async (token: string) =>
+      (
+        await backend(runtime).get(
+          `/api/v1/iam/effective-policies?organization_id=${fixture.acme.id}&service=ntscout`,
+          { headers: { authorization: `Bearer ${token}` } }
+        )
+      ).status;
+    // Control: before the rotation the leaked key is as good as the server's.
+    expect(await policies(await forge())).toBe(200);
+
+    const admin = await elevatedAdmin(runtime, fixture.admin);
+    const rotated = await admin.post<{ previousKid: string | null; currentKid: string }>(
+      "/api/v1/oauth/signing-keys/rotate",
+      { reason: "emergency" }
+    );
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.previousKid).toBe(oldKid);
+    const [event] = await runtime.connection.db
+      .select()
+      .from(schema.auditEvents)
+      .where(eq(schema.auditEvents.action, "oauth.signing_key.rotated"));
+    expect(event?.metadata).toEqual({
+      reason: "emergency",
+      previousKid: oldKid,
+      currentKid: rotated.body.currentKid,
+      withdrawnKeys: 1,
+    });
+
+    // Out of the JWKS, the listing and the verifier, for tokens forged before or after the rotation.
+    const jwks = await backend(runtime).get<{ keys: { kid: string }[] }>("/api/auth/jwks");
+    expect(jwks.body.keys.map(key => key.kid)).toEqual([rotated.body.currentKid]);
+    const listed = await admin.get<{ items: { kid: string }[] }>("/api/v1/oauth/signing-keys");
+    expect(listed.body.items.map(key => key.kid)).toEqual([rotated.body.currentKid]);
+    expect(await verify(before.access_token)).toBe("INVALID_TOKEN");
+    expect(await policies(await forge())).toBe(401);
+    expect(await policies(before.access_token)).toBe(401);
+
+    // The new key signs and verifies.
+    const after = await freshTokens();
+    expect(decodeJwt(after.access_token).header.kid).toBe(rotated.body.currentKid);
+    expect(await verify(after.access_token)).toBe("ok");
+    expect(await policies(after.access_token)).toBe(200);
   });
 
   test("SEC-35 lazy rotation at 90 days: a new key signs once the current one expires", async () => {

@@ -1,10 +1,18 @@
 // Signing key administration (P9, SEC-35): lazy rotation every 90 days is Better Auth's (the newest
-// live key signs; an expired one triggers a new key), the emergency rotation is NTAuth's. Retired keys
-// stay published for 24 h, so tokens signed just before a rotation stay valid until they expire.
+// live key signs; an expired one triggers a new key), the manual rotation is NTAuth's. A scheduled
+// rotation keeps the retired keys published for 24 h, so tokens signed just before it stay valid
+// until they expire. An emergency rotation (compromised key, V2-03) withdraws them at once: out of
+// the JWKS and refused by the verifier, so tokens forged with the leaked key stop working.
 import type { SigningKey } from "@neotamia/ntauth-contracts";
 import { recordAudit } from "@neotamia/ntauth-database";
 import type { Auth } from "../better-auth";
-import { createSigningKey, isSigningKeyPublished, readSigningKeys, retireSigningKey } from "./better-auth-internals";
+import {
+  createSigningKey,
+  isSigningKeyPublished,
+  readSigningKeys,
+  retireSigningKey,
+  withdrawSigningKey,
+} from "./better-auth-internals";
 import { SIGNING_KEYS } from "./config";
 import type { OAuthRuntime } from "./context";
 
@@ -30,7 +38,11 @@ export async function ensureSigningKey(auth: Auth, runtime: Pick<OAuthRuntime, "
   return existing?.kid ?? createSigningKey(auth);
 }
 
-/** Emergency rotation: a new key signs from now on; the previous ones stop signing and stay published 24 h. */
+/**
+ * Manual rotation: a new key signs from now on. `scheduled`: the previous keys stop signing and stay
+ * published 24 h. `emergency`: every previous key still published is withdrawn now, so the tokens it
+ * signed (genuine or forged) are refused from this request on.
+ */
 export async function rotateSigningKey(
   runtime: OAuthRuntime,
   input: { actorUserId: string; requestId: string; reason: "emergency" | "scheduled" }
@@ -40,9 +52,12 @@ export async function rotateSigningKey(
   // New key first: there is never a moment without a live key that would make Better Auth mint one.
   const currentKid = await createSigningKey(runtime.auth);
   const now = runtime.clock.now();
-  for (const key of before) {
+  // `before` only holds published keys: with an emergency, all of them go, the live ones included.
+  const emergency = input.reason === "emergency";
+  const ending = emergency ? before : before.filter(key => !key.expiresAt || key.expiresAt > now);
+  for (const key of ending) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- a handful of keys at most.
-    if (!key.expiresAt || key.expiresAt > now) await retireSigningKey(runtime.db, key.kid, now);
+    await (emergency ? withdrawSigningKey : retireSigningKey)(runtime.db, key.kid, now);
   }
   await recordAudit(runtime.db, {
     action: "oauth.signing_key.rotated",
@@ -51,7 +66,12 @@ export async function rotateSigningKey(
     requestId: input.requestId,
     resourceType: "oauth_signing_key",
     resourceId: currentKid,
-    metadata: { reason: input.reason, previousKid: previous?.kid ?? null, currentKid },
+    metadata: {
+      reason: input.reason,
+      previousKid: previous?.kid ?? null,
+      currentKid,
+      withdrawnKeys: emergency ? ending.length : 0,
+    },
   });
   runtime.verifier.invalidate();
   return { previousKid: previous?.kid ?? null, currentKid };

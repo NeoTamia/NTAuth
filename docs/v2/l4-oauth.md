@@ -91,9 +91,12 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
    access tokens live on, at most 15 min.
 10. **Signing keys.** A key change in the process bumps a generation that every verifier compares, so
     a rotated-in key is accepted at once; an unknown `kid` also triggers a reload (at most once a
-    second). Emergency rotation creates the new key first, then ends the signing use of the others,
-    which stay published 24 h. Better Auth's own JWKS cache (userinfo, logout) reloads on an unknown
-    `kid` with a 30 s cooldown.
+    second); loaded keys are read again after 60 s, so another instance sees a withdrawal. A manual
+    rotation creates the new key first. `scheduled` then ends the signing use of the others, which
+    stay published 24 h; `emergency` withdraws them at once (signing end moved back by the grace, so
+    they leave the JWKS and the verifier refuses their tokens, V2-03). Better Auth's own JWKS cache
+    (logout `id_token_hint`) reloads on an unknown `kid` with a 30 s cooldown; userinfo goes through
+    the NTAuth verifier first.
 11. **Invalid or expired signed query on `/api/v1/oauth/*`:** `422 VALIDATION_ERROR` with the issue
     path `/oauthQuery` (the frozen catalogue has no dedicated code). Unknown or disabled client:
     `404 NOT_FOUND`. Non-eligible organization: `400 ORGANIZATION_CONTEXT_INVALID`.

@@ -1,6 +1,7 @@
 <script setup lang="ts">
   // Signing keys (spec 5.5, P9): published keys, next scheduled rotation (90 days) and emergency
-  // rotation. The previous key stays published 24 hours so tokens signed before remain valid.
+  // rotation. Scheduled: the previous key stays published 24 hours so tokens signed before remain
+  // valid. Emergency: the previous keys are withdrawn at once and their tokens refused (V2-03).
   import type { SigningKey } from "@neotamia/ntauth-contracts";
   import { KeyRound } from "@lucide/vue";
   import { formatDate, formatDateTime } from "~/lib/format";
@@ -44,7 +45,7 @@
   <div class="max-w-5xl">
     <AppPageHeader
       title="Clés de signature"
-      description="Les clés ES256 publiées dans le JWKS. Rotation automatique tous les 90 jours ; l'ancienne clé reste publiée 24 heures."
+      description="Les clés ES256 publiées dans le JWKS. Rotation automatique tous les 90 jours ; l'ancienne clé reste publiée 24 heures, sauf rotation d'urgence."
     >
       <template #actions>
         <UiButton variant="danger-soft" @click="rotateOpen = true">Rotation d'urgence</UiButton>
@@ -115,11 +116,19 @@
       v-model:open="rotateOpen"
       title="Rotation d'urgence de la clé de signature"
       confirm-label="Lancer la rotation"
-      :consequences="[
-        'Une nouvelle clé signe tous les jetons émis à partir de maintenant.',
-        'L\'ancienne clé reste publiée 24 heures : les jetons déjà émis restent valides jusqu\'à leur expiration.',
-        'Les applications qui gardent le JWKS en cache doivent le recharger.',
-      ]"
+      :consequences="
+        reason === 'scheduled'
+          ? [
+              'Une nouvelle clé signe tous les jetons émis à partir de maintenant.',
+              'L\'ancienne clé reste publiée 24 heures : les jetons déjà émis restent valides jusqu\'à leur expiration.',
+              'Les applications qui gardent le JWKS en cache doivent le recharger.',
+            ]
+          : [
+              'Une nouvelle clé signe tous les jetons émis à partir de maintenant.',
+              'Les anciennes clés sont retirées immédiatement du JWKS : tous les jetons qu\'elles ont signés sont refusés.',
+              'Les applications devront obtenir de nouveaux jetons (rafraîchissement ou nouvelle connexion).',
+            ]
+      "
       :action="rotate"
     >
       <UiField id="rotation-reason" label="Raison" class="mt-4">

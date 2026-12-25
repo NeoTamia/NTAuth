@@ -33,8 +33,10 @@ privée de chaque ligne `jwks` avec le premier secret et ne la rechiffre jamais 
    - les access tokens déjà émis restent valides jusqu'à leur expiration (15 min) ;
    - les refresh tokens restent utilisables (stockés hachés, sans le secret) : un refresh
      `offline_access` survit même à la fin de la session (voir la note ci-dessous).
-2. **Faire tourner la clé de signature** (section 3, rotation d'urgence) : la nouvelle ligne `jwks` est
-   chiffrée avec `s2`. L'ancienne reste publiée 24 h.
+2. **Faire tourner la clé de signature** (section 3) : la nouvelle ligne `jwks` est chiffrée avec
+   `s2`. Rotation planifiée (`scheduled`) : l'ancienne reste publiée 24 h. Si `s1` a fuité, la clé
+   privée chiffrée avec lui est compromise : rotation d'urgence (`emergency`), qui la retire tout de
+   suite.
 3. **Attendre la fin de la grâce de 24 h** (SEC-35), vérifier qu'aucune ligne `jwks` chiffrée en v1
    ne reste utile, puis **retirer `1:`** : `2:<s2>`. Si une ligne en a encore besoin, l'API refuse de
    démarrer avec `Signing key <id> cannot be decrypted with BETTER_AUTH_SECRETS; keep its secret
@@ -73,12 +75,32 @@ Changer `BETTER_AUTH_SECRETS` ne touche jamais au TOTP ni à l'outbox, et récip
 - La première clé est créée par `db:bootstrap-admin` (jamais par la première requête).
 - **Rotation planifiée** : Better Auth crée une nouvelle clé quand l'active a 90 jours ; l'ancienne
   reste publiée 24 h dans le JWKS.
-- **Rotation d'urgence** (clé compromise, ou étape 2 de la section 1) : un platform admin élevé
-  appelle `POST /api/v1/oauth/signing-keys/rotate` avec `{"reason":"emergency"}` (écran
-  `/admin/signing-keys`). La réponse ne contient que les `kid`. L'audit `oauth.signing_key.rotated`
-  garde l'acteur, le motif et les deux `kid`. La nouvelle clé signe immédiatement ; les tokens signés
-  avant restent valides jusqu'à leur expiration ; l'ancienne clé disparaît du JWKS après 24 h.
-- Les resource servers (`@neotamia/elysia-auth`) rechargent le JWKS sur un `kid` inconnu : aucun
-  redémarrage n'est nécessaire.
+- **Rotation planifiée anticipée** : `POST /api/v1/oauth/signing-keys/rotate` avec
+  `{"reason":"scheduled"}` (platform admin élevé, écran `/admin/signing-keys`). La nouvelle clé
+  signe immédiatement ; l'ancienne arrête de signer mais reste publiée et acceptée 24 h, le temps
+  que les tokens déjà émis (15 min au plus) expirent.
+- **Rotation d'urgence** (clé privée compromise ou suspectée, ou étape 2 de la section 1, V2-03) :
+  même route avec `{"reason":"emergency"}`.
+  - La nouvelle clé signe immédiatement.
+  - Toutes les clés publiées jusque-là sont **retirées sur-le-champ** : elles sortent du JWKS
+    (`/api/auth/jwks`) et de la liste `/admin/signing-keys`, et le vérificateur de NTAuth refuse
+    tout token qu'elles ont signé, qu'il ait été émis avant la rotation ou forgé après (userinfo,
+    `effective-policies`). Techniquement, leur fin de signature est reculée de la grâce de 24 h.
+  - Conséquence voulue : les access tokens en cours sont refusés. Les clients rafraîchissent avec
+    leur refresh token (opaque, non signé, il reste valable) ou se reconnectent.
+  - Une autre instance de l'API relit les clés au plus tard après 60 s.
+  - L'audit `oauth.signing_key.rotated` garde l'acteur, le motif (`emergency`), les deux `kid` et
+    `withdrawnKeys`, le nombre de clés retirées. Pour vérifier :
+
+    ```sql
+    select created_at, actor_user_id, metadata from audit_events
+    where action = 'oauth.signing_key.rotated' order by created_at desc limit 5;
+    ```
+
+  - Les resource servers (`@neotamia/elysia-auth`) gardent le JWKS en cache jusqu'à 10 min ; ils
+    demandent toutefois les policies à NTAuth (`effective-policies`), qui refuse le token. Pour
+    couper aussi leur cache de clés tout de suite, les redémarrer.
+- Les resource servers rechargent le JWKS sur un `kid` inconnu : aucun redémarrage n'est nécessaire
+  pour accepter la nouvelle clé.
 - Une clé privée compromise impose aussi de considérer les tokens qu'elle a signés comme suspects :
   révoquer les sessions concernées (`POST /api/v1/users/:userId/sessions/revoke`) si besoin.

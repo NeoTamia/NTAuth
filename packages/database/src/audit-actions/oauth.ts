@@ -15,5 +15,5 @@ export const OAUTH_AUDIT_ACTIONS = {
   "oauth.client.created": ["type", "redirectUriCount"],
   "oauth.client.updated": ["fields", "disabled"],
   "oauth.client.secret_rotated": [],
-  "oauth.signing_key.rotated": ["reason", "previousKid", "currentKid"],
+  "oauth.signing_key.rotated": ["reason", "previousKid", "currentKid", "withdrawnKeys"],
 } as const satisfies AuditActionMap;

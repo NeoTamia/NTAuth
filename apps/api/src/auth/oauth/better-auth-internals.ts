@@ -229,6 +229,17 @@ export async function retireSigningKey(db: Executor, kid: string, at: Date): Pro
   notifySigningKeysChanged();
 }
 
+/**
+ * Ends the signing use and the publication of a key now (emergency rotation, V2-03): its signing
+ * end is moved back by the grace period, so Better Auth's JWKS and `isSigningKeyPublished` both
+ * drop it immediately.
+ */
+export async function withdrawSigningKey(db: Executor, kid: string, at: Date): Promise<void> {
+  const withdrawnAt = new Date(at.getTime() - SIGNING_KEYS.gracePeriodSeconds * 1000 - 1000);
+  await db.update(schema.jwks).set({ expiresAt: withdrawnAt }).where(eq(schema.jwks.id, kid));
+  notifySigningKeysChanged();
+}
+
 const SECRET_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /**

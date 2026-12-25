@@ -16,6 +16,11 @@ import { signingKeysGeneration } from "./signing-key-events";
 
 /** A burst of random `kid` values reloads the keys at most once per interval. */
 const MIN_RELOAD_INTERVAL_MS = 1000;
+/**
+ * Keys loaded longer ago are read again (one query a minute at most). In this process a rotation
+ * bumps the generation; another API instance learns of an emergency withdrawal (V2-03) this way.
+ */
+const MAX_KEYS_AGE_MS = 60_000;
 
 export interface NTAuthAccessTokenVerifier extends AccessTokenVerifier {
   /**
@@ -77,7 +82,7 @@ export function createNTAuthAccessTokenVerifier(options: {
   }
 
   async function ensureLoaded(force: boolean): Promise<void> {
-    const stale = loadedGeneration !== signingKeysGeneration();
+    const stale = loadedGeneration !== signingKeysGeneration() || Date.now() - loadedAt > MAX_KEYS_AGE_MS;
     if (!force && !stale) return;
     if (force && !stale && Date.now() - loadedAt < MIN_RELOAD_INTERVAL_MS) return;
     loading ??= reload().finally(() => {
