@@ -1,0 +1,89 @@
+# Threat model NTAuth v2
+
+- Version : 2.0, réécrite à partir de `ntauth-v2-spec.md` (section 4) et de l'audit du 2026-12-25
+- Date de revue : 2026-12-25, phase d'intégration (spec 6.4), commit de `rewrite/v2`
+- Périmètre : API, worker, web, `@neotamia/elysia-auth`, NTScout (client OAuth et resource server),
+  déploiement Compose sur un VPS
+- Méthode : STRIDE ; une menace n'est `Mitigated` que si chacun de ses tests `SEC-*` est vert sur la
+  branche (règle de 6.4 pour TM-01, 05, 07, 08 et 11, appliquée ici à toutes)
+
+## Hypothèses et frontières
+
+PostgreSQL est la source de vérité ; Redis ne porte que des compteurs de limites et un cache de 5 s,
+reconstructibles. Le navigateur ne parle qu'à l'origine publique ; Caddy termine TLS et route
+`/api/*` et `/.well-known/*` vers l'API (`deploy/caddy/Caddyfile`). NTScout est un client public
+(PKCE) dont le BFF garde les tokens côté serveur, et un resource server qui vérifie les tokens avec
+`@neotamia/elysia-auth`. La compromission de l'hôte, du compte GitHub propriétaire ou d'un superutilisateur
+PostgreSQL sort du périmètre applicatif.
+
+```mermaid
+flowchart LR
+  U[Navigateur] -->|TLS| P[Caddy]
+  N[BFF NTScout] -->|OAuth 2.1 / TLS| P
+  R[Resource server NTScout] -->|JWKS, effective-policies / TLS| P
+  P -->|edge| W[Nuxt]
+  P -->|edge /api, /.well-known| A[API Elysia + Better Auth]
+  A -->|data, interne| D[(PostgreSQL)]
+  A -->|data, interne| C[(Redis)]
+  K[Worker] -->|data| D
+  K -->|egress, TLS| S[SMTP]
+  G[GHCR] -->|digest| V[VPS]
+  B[Sauvegardes chiffrées] <--> D
+```
+
+Entrées non fiables : requêtes HTTP, paramètres et requêtes signées OAuth, documents de policy,
+en-têtes du client (jamais `X-Request-Id`, `X-Forwarded-*` seulement depuis le proxy), emails
+entrants (aucun), artefacts téléchargés.
+
+## Barème
+
+Impact (1 à 4) × vraisemblance (1 à 4) : `Critical` 12 à 16, `Major` 8 à 11, `Moderate` 4 à 7.
+Un finding Critical ou Major bloque la production tant qu'il n'est pas `Mitigated` ou accepté par le
+propriétaire (une tâche planifiée ne vaut pas acceptation).
+
+## Registre
+
+| ID    | STRIDE                 | Menace                                                                                    |       Score | Mitigation et preuves (tests verts)                                                                                                                                                                                                                                                                                                                                        | État      |
+| ----- | ---------------------- | ----------------------------------------------------------------------------------------- | ----------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| TM-01 | Spoofing               | Force brute ou credential stuffing sur la connexion, la récupération, les codes TOTP      | 12 Critical | limites Redis par sujet haché et par IP, verrou de connexion par compte, repli mémoire si Redis tombe, verrou TOTP au 5e échec, anti-rejeu du pas TOTP, audit `rate_limit.locked`, `mfa.locked` : SEC-03, SEC-04, SEC-09, SEC-25, SEC-28, SEC-32                                                                                                                           | Mitigated |
+| TM-02 | Spoofing               | Vol ou rejeu d'un code, d'un refresh token ou d'une requête signée                        |     8 Major | PKCE S256 seul, code 5 min usage unique (rejeu : tokens émis révoqués), refresh 30 j avec rotation et révocation de famille au rejeu, redirect URI exacte, `iss` dans la réponse, `oauth_query` HMAC 10 min : SEC-13, SEC-21, SEC-22, E2E P7 (rejeu de code et de refresh)                                                                                                 | Mitigated |
+| TM-03 | Tampering              | Modification inter-tenant de membres, grants, groupes ou policies                         |     8 Major | gardes `requireOrgRole` (404 hors organisation), clés étrangères composites, verrous de ligne, owner distinct d'admin, dernier owner protégé : SEC-12, SEC-29                                                                                                                                                                                                              | Mitigated |
+| TM-04 | Tampering              | Altération ou suppression de l'audit par l'application                                    |     8 Major | triggers append-only, purge seulement avec `ntauth.audit_purge`, audit dans la transaction métier : SEC-27 (immutabilité), SEC-20                                                                                                                                                                                                                                          | Mitigated |
+| TM-05 | Repudiation            | Action sensible impossible à attribuer ou à corréler                                      |  6 Moderate | request ID serveur (jamais celui du client) dans logs, problèmes et audit ; audit des mutations, des refus (`authorization.denied` pour les gardes), des connexions et verrous : SEC-06, SEC-27. Réserve : la matrice générée « chaque mutation de 1.5 produit exactement un événement » n'existe que pour les routes de L3 et L4 ; L1 et L2 sont couverts route par route | Partiel   |
+| TM-06 | Information disclosure | Token, secret, mot de passe ou email en clair dans les logs, l'audit, l'outbox ou un dump |     8 Major | logger expurgé, champs nommés, métadonnées d'audit en liste blanche, payload d'outbox chiffré et effacé en fin de vie, aucun token utilisable en base : SEC-11, SEC-18, SEC-27, SEC-31 (capture des logs de P7). Réserve : la capture SEC-31 ne couvre pas encore P3                                                                                                       | Partiel   |
+| TM-07 | Information disclosure | CSRF, CORS, CSP, cookie ou en-tête de proxy forgé                                         | 12 Critical | Origin et JSON exigés sur `/api/v1`, aucune mutation en Bearer, cookies `__Secure-` HttpOnly SameSite=Lax sans cache, CSP à nonce sans `unsafe-inline`, `X-Forwarded-For` seulement depuis le proxy, proxy versionné : SEC-07 (dont formulaire d'une autre origine en E2E), SEC-23, SEC-30 (E2E, build de production), SEC-32, SEC-33 (smoke de production)                | Mitigated |
+| TM-08 | Denial of service      | Saturation par requêtes coûteuses ou motifs adverses                                      |     9 Major | glob linéaire sans RegExp, limites par sujet réel (pas par client), chemin chaud à 1 requête SQL avec cache Redis, budgets mémoire et CPU des conteneurs, test de charge : SEC-05, SEC-09, SEC-14, SEC-16 (local, `docs/operations/evidence/2026-12-25-load-local.md`). Condition de mise en production : la même mesure en staging (8.3)                                  | Mitigated |
+| TM-09 | Denial of service      | Panne Redis ou PostgreSQL qui accorde un droit ou bloque durablement                      |     8 Major | repli mémoire des limites, policies lues dans PostgreSQL, `/ready` 503, reconnexion sans redémarrage, rien n'est accordé sur erreur : SEC-28 (`bun run test:chaos` avec `docker restart`)                                                                                                                                                                                  | Mitigated |
+| TM-10 | Elevation of privilege | Confusion rôle plateforme et rôle d'organisation, admin sans second facteur               |     8 Major | tables et gardes distinctes, élévation MFA de 10 min par session sur toute route PA (lectures comprises), table des routes PA générée : SEC-26, SEC-12                                                                                                                                                                                                                     | Mitigated |
+| TM-11 | Elevation of privilege | JWT accepté pour un autre issuer, audience, organisation ou service                       | 12 Critical | issuer fixe (`AUTH_BASE_URL`), ES256, `typ: at+jwt`, ensemble de claims fermé, audience et service contrôlés, session active et `jti` non révoqué vérifiés à chaque appel, `baseUrl` et `issuer` séparés dans le plugin : SEC-01, SEC-02, SEC-14, SEC-19, SEC-21, SEC-24                                                                                                   | Mitigated |
+| TM-12 | Tampering              | Dépendance ou image compromise                                                            | 12 Critical | versions exactes au catalogue, Better Auth épinglé hors Renovate, actions et images par digest, images non-root en lecture seule, scan du workflow `security.yaml`. Réserve : SBOM et signature des images non faits                                                                                                                                                       | Partiel   |
+| TM-13 | Information disclosure | Secret dans une image, la Compose ou les variables d'environnement                        | 12 Critical | secrets en fichiers Docker (`*_FILE`), aucune valeur par défaut, démarrage refusé avec `BETTER_AUTH_SECRET`, `.env` jamais versionné : SEC-15, smoke de production                                                                                                                                                                                                         | Mitigated |
+| TM-14 | Tampering              | Migration concurrente, dérive du schéma ou retour arrière destructif                      |     8 Major | verrou consultatif, migrations rétrocompatibles, snapshots Drizzle et job `schema-drift`, `down.sql` relu : SEC-10                                                                                                                                                                                                                                                         | Mitigated |
+| TM-15 | Denial of service      | Sauvegarde inutilisable lors d'un incident                                                | 12 Critical | dumps chiffrés, empreinte, restauration validée dans une base séparée (`deploy/scripts/`, `docs/operations/backups.md`). Réserve : aucune restauration réelle chronométrée encore consignée                                                                                                                                                                                | Planned   |
+| TM-16 | Spoofing               | Lien d'invitation ou de récupération détourné                                             |     8 Major | token de 32 octets, SHA-256 seul en base, fragment d'URL, usage unique, 72 h et 30 min, erreur uniforme, limites par hash de token : SEC-25, SEC-11, E2E P3 et P4 (vrai worker, vrai SMTP)                                                                                                                                                                                 | Mitigated |
+| TM-17 | Elevation of privilege | Ré-enrôlement MFA avec un mot de passe volé (F3)                                          | 12 Critical | ré-enrôlement sous élévation de l'ancien facteur, secret en attente, reset par un autre PA ou par la CLI opérateur : SEC-03                                                                                                                                                                                                                                                | Mitigated |
+| TM-18 | Tampering              | Montée de version de Better Auth qui change un format interne en silence (F13)            |     8 Major | accès aux internes isolés dans `better-auth-internals.ts`, tests de contrat des formats et du journal des hooks : SEC-13                                                                                                                                                                                                                                                   | Mitigated |
+| TM-19 | Spoofing               | Clé de signature compromise ou indéchiffrable après une rotation de secret                | 12 Critical | clés ES256 chiffrées, première clé au bootstrap, rotation d'urgence auditée, ancienne clé publiée 24 h, démarrage refusé si une clé est indéchiffrable : SEC-15, SEC-35, P9. Réserve : la révocation des sessions et l'audit `auth.secret.rotated` à la rotation de `BETTER_AUTH_SECRETS` ne sont pas automatisés                                                          | Partiel   |
+
+## Invariants démontrés par des tests
+
+- inscription publique, enregistrement dynamique, introspection et `client_credentials` désactivés ;
+  tout chemin `/api/auth` hors liste blanche répond `404` (SEC-17) ;
+- une seule fabrique RFC 9457, `requestId` égal à `x-request-id` (SEC-18) ;
+- parcours NTScout complet en navigateur, desktop et mobile, avec le RP de test et le resource server
+  (SEC-08), aussi joué sur la stack Nook en HTTPS sur les domaines locaux réels ;
+- révocation d'un grant visible par le resource server en moins de 5 s + une recharge (P7 étape 10).
+
+## Risques résiduels
+
+Les réserves des lignes `Partiel` et `Planned` sont reprises comme tickets dans
+`docs/v2/integration.md`. Aucune n'est Critical sans compensation : TM-12 et TM-15 relèvent de
+l'exploitation (signature d'images, exercice de restauration), TM-19 n'affecte que la procédure de
+rotation de `BETTER_AUTH_SECRETS`, documentée avec sa limite dans `docs/operations/secret-rotation.md`.
+La revue de sécurité finale (6.4) relance l'audit et les scénarios négatifs sur le commit candidat.
+
+## Déclencheurs de nouvelle revue
+
+Changement de version de Better Auth, d'algorithme ou de durée de token ; nouveau rôle privilégié ou
+nouvelle méthode d'authentification ; nouvelle frontière réseau ou nouveau fournisseur ; incident de
+sécurité ou restauration réelle ; au minimum une fois par an.
