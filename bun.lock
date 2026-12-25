@@ -84,6 +84,7 @@
       "dependencies": {
         "@neotamia/ntauth-database": "workspace:*",
         "@neotamia/ntauth-observability": "workspace:*",
+        "drizzle-orm": "catalog:",
         "nodemailer": "catalog:",
       },
       "devDependencies": {
