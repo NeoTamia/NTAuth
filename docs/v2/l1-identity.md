@@ -40,6 +40,9 @@ Tests : `apps/api/tests/integration/identity/**`, `packages/database/tests/unit/
 - Confirmation : échange des secrets, `last_used_counter` au pas confirmé, échecs et verrou remis à
   zéro, élévations des autres sessions effacées, email `email.mfa_changed`, audit
   `mfa.enrollment.verified` (`replaced`, `clearedElevations`).
+- Date d'enrôlement (NTAUTH-132) : `GET /mfa/status` et `GET /me` (`mfa.enrolledAt`) donnent
+  `mfa_enrollments.verified_at`, `null` sans enrôlement vérifié (un enrôlement en attente n'en est
+  pas un). Un remplacement d'appareil la déplace à sa confirmation.
 - `DELETE /users/:userId/mfa` : PA élevé, jamais sur soi (`403 SELF_MODIFICATION_FORBIDDEN`),
   utilisateur inconnu `404`, idempotent (`204` et audit même sans enrôlement, email
   `email.mfa_reset` seulement si un enrôlement existait).

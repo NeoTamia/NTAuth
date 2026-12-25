@@ -152,12 +152,14 @@ dégradé, halo ni emoji. Mode « Operate » : des composants familiers, une seu
 
 ## 6. Demandes aux autres lots (changements additifs)
 
-- **L1** : date d'enrôlement MFA dans `MfaStatusSchema` et `MeSchema` (la page MFA doit l'afficher).
+- **L1** : date d'enrôlement MFA dans `MfaStatusSchema` et `MeSchema`. Fait (NTAUTH-132) :
+  `enrolledAt`, affichée par `/account/security` et `/account/security/mfa`.
 - **L2** : nom de l'en-tête de troncature de l'export d'audit (le frontend lit
-  `x-ntauth-export-truncated`) ; lecture des jobs email en échec pour les alertes de `/admin`.
+  `x-ntauth-export-truncated`) ; lecture des jobs email en échec pour les alertes de `/admin`. Fait
+  (NTAUTH-132) : `GET /api/v1/email-jobs`, affiché dans les alertes de `/admin` (cinq jobs au plus).
 - **L3** : origine de chaque policy effective (directe, rôle, groupe) dans `EffectivePoliciesSchema` ;
-  `GET /api/v1/groups/:groupId` et `GET /api/v1/services/:serviceKey` (aujourd'hui retrouvés dans les
-  listes).
+  `GET /api/v1/groups/:groupId` et `GET /api/v1/services/:serviceKey`. Fait (NTAUTH-132) : la page
+  d'un groupe et le catalogue d'un service les lisent au lieu de chercher dans les listes.
 - **L4** : code du `400` renvoyé pour une requête signée invalide ou expirée sur
   `authorization-context` ; forme de la réponse de création d'un client OAuth (le frontend attend
   `clientSecret` à côté du client pour un client confidentiel) ; date de la prochaine rotation des
@@ -176,5 +178,5 @@ dégradé, halo ni emoji. Mode « Operate » : des composants familiers, une seu
 - Retirer `ContractApi` de `useApi()` quand `App` expose les routes des lots, et corriger les écarts
   de types révélés.
 - Passer les tests navigateur sur la vraie API (P2, P3, P5, P6, P7 complet avec le RP de test, P10).
-- Afficher la date d'enrôlement MFA et l'origine des policies effectives dès que les contrats les
-  portent.
+- Afficher l'origine des policies effectives dès que le contrat la porte (la date d'enrôlement MFA
+  est affichée depuis NTAUTH-132).
