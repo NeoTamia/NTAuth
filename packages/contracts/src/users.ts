@@ -1,6 +1,6 @@
 // Owned by lot L2 after the socle (spec 3.1).
 import { Type, type StaticDecode } from "typebox";
-import { CursorQuerySchema, DateTimeSchema, EmailSchema, ExtendObject, UserIdSchema } from "./common";
+import { CursorQuerySchema, DateTimeSchema, EmailSchema, ExtendObject, PageOf, UserIdSchema } from "./common";
 import { MfaStateSchema, PlatformRoleSchema, UserStatusSchema } from "./enums";
 import { MemberSchema } from "./organizations";
 
@@ -42,6 +42,18 @@ export const PlatformRoleParamsSchema = Type.Object(
   { userId: UserIdSchema, role: PlatformRoleSchema },
   { additionalProperties: false }
 );
+
+export const UserPageSchema = PageOf(UserSummarySchema);
+/** Answer of `POST /users/:userId/sessions/revoke`. */
+export const RevokedSessionsSchema = Type.Object(
+  {
+    revokedSessions: Type.Integer({ minimum: 0 }),
+    revokedRefreshTokens: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false }
+);
+/** `PUT .../platform-roles/:role` carries no data; the CSRF guard requires a JSON body, so `{}`. */
+export const EmptyBodySchema = Type.Object({}, { additionalProperties: false });
 
 export type UserSummary = StaticDecode<typeof UserSummarySchema>;
 export type UserDetail = StaticDecode<typeof UserDetailSchema>;

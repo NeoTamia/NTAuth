@@ -60,6 +60,21 @@ export const AuditQuerySchema = ExtendObject(
   })
 );
 export const AuditPageSchema = PageOf(AuditEventSchema);
+/** Export filters: the listing filters without pagination. */
+export const AuditExportQuerySchema = Type.Object(
+  {
+    organizationId: Type.Optional(UuidSchema),
+    service: Type.Optional(ServiceKeySchema),
+    actorUserId: Type.Optional(UserIdSchema),
+    action: Type.Optional(Type.String({ maxLength: 128, pattern: "^[a-z][a-z0-9_.*-]*$" })),
+    outcome: Type.Optional(AuditOutcomeSchema),
+    from: Type.Optional(DateTimeSchema),
+    to: Type.Optional(DateTimeSchema),
+  },
+  { additionalProperties: false }
+);
+/** Response header set to `true` when the export stopped at 10 000 rows. */
+export const AUDIT_EXPORT_TRUNCATED_HEADER = "x-ntauth-export-truncated";
 export const AuditScopesSchema = Type.Object(
   {
     platform: Type.Boolean(),
