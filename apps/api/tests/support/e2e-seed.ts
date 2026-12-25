@@ -76,6 +76,8 @@ export const E2E_SCENARIOS = {
   offline: ["acme"],
   /** Signs out of NTAuth without offline_access: NTScout loses access. */
   online: ["acme"],
+  /** Revokes the NTScout consent from the connected applications page (NTAUTH-138). */
+  consent: ["acme"],
 } as const satisfies Record<string, readonly (keyof typeof E2E_ORGANIZATIONS)[]>;
 
 const READ_REPORTS = {
