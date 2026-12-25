@@ -1,7 +1,7 @@
 // oxlint-disable eslint/no-await-in-loop -- requests run one after another on purpose: ordering is what these tests check.
-// The rules of rules.ts against the real Redis store, through the real request pipeline. OAuth
-// endpoints belong to lot L4 and answer 404 here: the limiter runs before the whitelist, so the
-// rules are observable anyway (404 = let through, 429 = limited).
+// The rules of rules.ts against the real Redis store, through the real request pipeline. The
+// OAuth endpoints answer with their own protocol errors (unknown client, invalid grant): any
+// status other than 429 means the limiter let the request through.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { runMigrations } from "@neotamia/ntauth-database";
 import { testDatabaseUrl } from "@neotamia/ntauth-database/test-support";
@@ -60,7 +60,7 @@ describe("SEC-09 OAuth limits by real subject", () => {
         )
       );
     }
-    expect([...statuses]).toEqual([404]);
+    expect(statuses.has(429)).toBe(false);
   });
 
   test("SEC-09 the same refresh token or code presented 11 times in a minute is refused the 11th time", async () => {
@@ -76,7 +76,7 @@ describe("SEC-09 OAuth limits by real subject", () => {
           )
         );
       }
-      expect(statuses.slice(0, 10).every(status => status === 404)).toBe(true);
+      expect(statuses.slice(0, 10).every(status => status !== 429)).toBe(true);
       expect(statuses[10]).toBe(429);
     }
   });
@@ -86,10 +86,12 @@ describe("SEC-09 OAuth limits by real subject", () => {
     for (let index = 0; index < 61; index += 1) {
       statuses.push(await send(harness.runtime, "/api/auth/oauth2/authorize?client_id=ntscout&response_type=code"));
     }
-    expect(statuses.slice(0, 60).every(status => status === 404)).toBe(true);
+    expect(statuses.slice(0, 60).every(status => status !== 429)).toBe(true);
     expect(statuses[60]).toBe(429);
     harness.newPeer();
-    expect(await send(harness.runtime, "/api/auth/oauth2/authorize?client_id=ntscout&response_type=code")).toBe(404);
+    expect(await send(harness.runtime, "/api/auth/oauth2/authorize?client_id=ntscout&response_type=code")).not.toBe(
+      429
+    );
   });
 
   test("SEC-09 no Redis key holds a client_id or a token in clear", async () => {
