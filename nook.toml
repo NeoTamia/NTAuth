@@ -30,3 +30,8 @@ NUXT_PUBLIC_ORIGIN = "https://web.ntauth.localhost"
 [[apps]]
 id = "worker"
 dir = "apps/worker"
+
+[apps.env]
+# The shared Mailpit (127.0.0.1:1025) has no TLS: plain SMTP is a development-only opt-in, refused
+# under NODE_ENV=production (V2-02). Without it the worker requires STARTTLS.
+SMTP_ALLOW_INSECURE = "true"

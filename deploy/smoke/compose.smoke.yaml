@@ -1,6 +1,8 @@
 # Overrides of compose.production.yaml for the local production smoke test (SEC-33,
 # deploy/scripts/smoke-production.sh): images built locally, Caddy's internal CA, the proxy on
 # 127.0.0.1 only, throwaway secrets from SMOKE_SECRETS_DIR and the shared Mailpit for the worker.
+# The worker runs in production mode, so it requires STARTTLS and does not deliver to the plain
+# Mailpit: the smoke test only checks that it starts and reports ready.
 services:
   api:
     image: ntauth-api:smoke

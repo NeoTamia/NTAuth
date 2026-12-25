@@ -112,6 +112,8 @@ export default defineConfig({
         SMTP_HOST: process.env.E2E_SMTP_HOST ?? "127.0.0.1",
         SMTP_PORT: process.env.E2E_SMTP_PORT ?? "1025",
         SMTP_SECURE: "false",
+        // Mailpit (shared locally, the CI service in the E2E job) only speaks plain SMTP.
+        SMTP_ALLOW_INSECURE: "true",
         SMTP_FROM: "NTAuth E2E <no-reply@e2e.test>",
         OUTBOX_POLL_INTERVAL_MS: "200",
       },

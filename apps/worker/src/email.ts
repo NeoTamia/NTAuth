@@ -35,6 +35,8 @@ export function classifySmtpError(error: unknown): JobFailure {
     return new JobFailure("SMTP_CONNECTION", false);
   }
   if (code === "EAUTH") return new JobFailure("SMTP_AUTH", false);
+  // No TLS with the relay (V2-02): retried, the operator sees a stable code.
+  if (code === "ETLS") return new JobFailure("SMTP_TLS", false);
   if (Number.isInteger(responseCode) && responseCode >= 500) return new JobFailure("SMTP_REJECTED", true);
   if (Number.isInteger(responseCode) && responseCode >= 400) return new JobFailure("SMTP_TEMPORARY", false);
   return new JobFailure("SMTP_FAILED", false);

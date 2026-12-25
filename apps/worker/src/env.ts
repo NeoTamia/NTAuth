@@ -6,14 +6,35 @@ export interface WorkerEnv {
   port: number;
   databaseUrl: string;
   keyring: Keyring;
-  smtp: { host: string; port: number; secure: boolean; user?: string; password?: string; from: string };
+  smtp: SmtpSettings;
   pollIntervalMs: number;
   lockTimeoutMs: number;
   jobRetentionDays: number;
   auditRetentionDays: number;
 }
 
+export interface SmtpSettings {
+  host: string;
+  port: number;
+  /** Implicit TLS from the first byte (port 465). Otherwise STARTTLS is required. */
+  secure: boolean;
+  /**
+   * Plain SMTP accepted (V2-02): only for the local Mailpit of development and tests, set with
+   * `SMTP_ALLOW_INSECURE=true` and refused under `NODE_ENV=production`.
+   */
+  allowInsecure: boolean;
+  user?: string;
+  password?: string;
+  from: string;
+}
+
 type Source = Record<string, string | undefined>;
+
+function flag(value: string | undefined, name: string): boolean {
+  if (value === undefined || value === "" || value === "false") return false;
+  if (value === "true") return true;
+  throw new Error(`${name} must be true or false`);
+}
 
 async function readSecret(source: Source, name: string): Promise<string | undefined> {
   if (source[name]) return source[name];
@@ -46,6 +67,10 @@ export async function loadWorkerEnv(source: Source = process.env): Promise<Worke
   if (!smtpHost || !from) throw new Error("SMTP_HOST and SMTP_FROM are required");
   const user = source.SMTP_USER || undefined;
   const password = await readSecret(source, "SMTP_PASSWORD");
+  const allowInsecure = flag(source.SMTP_ALLOW_INSECURE, "SMTP_ALLOW_INSECURE");
+  if (allowInsecure && source.NODE_ENV === "production") {
+    throw new Error("SMTP_ALLOW_INSECURE is refused in production: use SMTP_SECURE=true or STARTTLS");
+  }
   const nook = source.NOOK_URL ? source : {};
   return {
     host: nook.HOST ?? source.WORKER_HOST ?? "0.0.0.0",
@@ -55,7 +80,8 @@ export async function loadWorkerEnv(source: Source = process.env): Promise<Worke
     smtp: {
       host: smtpHost,
       port: integer(source.SMTP_PORT, "SMTP_PORT", 587, 1, 65_535),
-      secure: source.SMTP_SECURE === "true",
+      secure: flag(source.SMTP_SECURE, "SMTP_SECURE"),
+      allowInsecure,
       ...(user ? { user } : {}),
       ...(password ? { password } : {}),
       from,

@@ -114,6 +114,8 @@ services:
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_SECURE: "false"
+      # The shared Mailpit has no TLS: plain SMTP is a development-only opt-in (V2-02).
+      SMTP_ALLOW_INSECURE: "true"
       WORKER_HOST: 0.0.0.0
       WORKER_PORT: 8081
     networks:

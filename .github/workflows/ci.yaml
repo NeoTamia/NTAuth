@@ -116,7 +116,8 @@ jobs:
         ports:
           - 6379:6379
       # The P3 and P4 journeys read the real invitation and reset emails (SMTP 1025, API 8025),
-      # like the shared Mailpit used in development.
+      # like the shared Mailpit used in development. Plain SMTP: playwright.config.ts sets
+      # SMTP_ALLOW_INSECURE=true for the E2E worker (NODE_ENV=test), never production.
       mailpit:
         image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
         ports:

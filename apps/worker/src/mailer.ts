@@ -7,6 +7,11 @@ export function createSmtpMailer(smtp: WorkerEnv["smtp"]): Mailer {
     host: smtp.host,
     port: smtp.port,
     secure: smtp.secure,
+    // V2-02: without TLS from the first byte, STARTTLS is mandatory. Nodemailer only upgrades when
+    // the EHLO answer offers it, so an on-path attacker removing the offer would otherwise get the
+    // credentials and every reset link in clear. Plain SMTP is an explicit, non-production opt-in.
+    requireTLS: !smtp.secure && !smtp.allowInsecure,
+    tls: { minVersion: "TLSv1.2" },
     ...(smtp.user && smtp.password ? { auth: { user: smtp.user, pass: smtp.password } } : {}),
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,

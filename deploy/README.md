@@ -28,7 +28,11 @@ quelle que soit la requête (SEC-01).
 ## Premier déploiement
 
 1. `cp deploy/production.env.example deploy/production.env`, renseigner les digests, le domaine,
-   l'email ACME et le SMTP.
+   l'email ACME et le SMTP. Le worker exige TLS : STARTTLS obligatoire sur 587, ou
+   `SMTP_SECURE=true` pour le TLS implicite sur 465 (TLS 1.2 minimum). Un relais qui n'annonce pas
+   STARTTLS fait échouer l'envoi avant l'authentification (`jobs.last_error_code = SMTP_TLS`, job réessayé).
+   `SMTP_ALLOW_INSECURE=true` (SMTP en clair) n'existe que pour le Mailpit de développement et de
+   test : le worker refuse de démarrer avec sous `NODE_ENV=production`.
 2. Créer `deploy/secrets/` (`chmod 700`), un fichier par secret, sans retour à la ligne, lisibles par
    les conteneurs :
 

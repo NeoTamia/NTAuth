@@ -94,6 +94,7 @@ describe("SEC-11 outbox delivery", () => {
       host: "127.0.0.1",
       port: 1,
       secure: false,
+      allowInsecure: true,
       from: "NTAuth <no-reply@example.test>",
     });
     const id = await enqueueEmail(db, keyring, { ...invitation(), maxAttempts: 3 });
@@ -126,6 +127,7 @@ describe("SEC-11 outbox delivery", () => {
       host: "127.0.0.1",
       port: 1,
       secure: false,
+      allowInsecure: true,
       from: "NTAuth <no-reply@example.test>",
     });
     await processorWith(dead).runOnce();
@@ -137,6 +139,7 @@ describe("SEC-11 outbox delivery", () => {
       host: process.env.SMTP_HOST ?? "127.0.0.1",
       port: Number(process.env.SMTP_PORT ?? 1025),
       secure: false,
+      allowInsecure: true,
       from: "NTAuth <no-reply@example.test>",
     });
     await processorWith(smtp).runOnce();
