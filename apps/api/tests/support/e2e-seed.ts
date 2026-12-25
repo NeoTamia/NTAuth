@@ -8,6 +8,10 @@
 // - P6: organizations Acme and Beta (fixed IDs), a "Lecture des rapports" policy attached to the
 //   `member` role in each, and one set of users per Playwright project and scenario, so that a test
 //   never depends on the consent or the grants another test left behind;
+// - L6 screens: per project, an organization owned by `owner.<project>` with members, an admin, a
+//   group "Analystes" holding a policy and a member with an NTScout grant, 60 audit events (two
+//   pages), a suspended and a deletable account, and one enrolled administrator per journey that
+//   elevates its session (a TOTP code is single use per user);
 // - S8: the user E2E_USER_EMAIL with no membership.
 // Every user signs in with E2E_USER_PASSWORD.
 //
@@ -17,6 +21,7 @@
 import {
   createDatabase,
   createKeyring,
+  recordAudit,
   runMigrations,
   schema,
   withTransaction,
@@ -24,8 +29,10 @@ import {
   type DatabaseConnection,
 } from "@neotamia/ntauth-database";
 import {
+  addGroupMember,
   createAttachment,
   createCatalogEntry,
+  createGroup,
   createPolicy,
   createServiceGrant,
 } from "@neotamia/ntauth-database/repositories/iam";
@@ -55,7 +62,13 @@ export const E2E_PROJECT_ORGANIZATIONS = {
 } as const;
 
 /** Account journeys of lot L6 on real data, one user each per project. */
-export const E2E_ACCOUNT_USERS = ["profile", "password", "sessions", "mfa", "reset"] as const;
+export const E2E_ACCOUNT_USERS = ["profile", "password", "sessions", "mfa", "reset", "nav"] as const;
+
+/**
+ * Enrolled platform administrators of the journeys that elevate a session, one per journey: a TOTP
+ * code is accepted once per user, so two journeys within 30 s must not share an administrator.
+ */
+export const E2E_ELEVATED_ADMINS = ["stepup", "users", "clients", "keys", "owners"] as const;
 
 /** Users per Playwright project: `<scenario>.<project>@e2e.test`. */
 export const E2E_PROJECTS = ["chromium", "mobile"] as const;
@@ -76,6 +89,8 @@ export const E2E_SCENARIOS = {
   offline: ["acme"],
   /** Signs out of NTAuth without offline_access: NTScout loses access. */
   online: ["acme"],
+  /** Walks sign-in, organization and consent with the keyboard only. */
+  keyboard: ["acme", "beta"],
 } as const satisfies Record<string, readonly (keyof typeof E2E_ORGANIZATIONS)[]>;
 
 const READ_REPORTS = {
@@ -115,7 +130,8 @@ async function targetDatabase(): Promise<DatabaseConnection> {
   await runMigrations(url);
   const connection = createDatabase(url, { max: 2 });
   const foreign = await connection.db.execute<{ count: number }>(
-    sql`select count(*)::int as count from "user" where email not like '%@e2e.test' and email <> ${required("E2E_USER_EMAIL")}`
+    // Deleted accounts are anonymized (`deleted+<id>@invalid`), including the one a journey deletes.
+    sql`select count(*)::int as count from "user" where email not like '%@e2e.test' and email <> ${required("E2E_USER_EMAIL")} and status <> 'deleted'`
   );
   if ((foreign[0]?.count ?? 0) > 0) {
     await connection.client.end();
@@ -204,11 +220,47 @@ try {
       ["owner", "Olivia Owner", "owner"],
       ["member1", "Bruno Membre", "member"],
       ["member2", "Chloé Membre", "member"],
+      ["orgadmin", "Bob Admin", "admin"],
+      ["member3", "Diane Membre", "member"],
+      ["analyst", "Alice Durand", "member"],
     ] as const;
+    const memberIds: Partial<Record<(typeof members)[number][0], string>> = {};
     for (const [key, name, role] of members) {
       const userId = await userWithPassword(db, `${key}.${project}@e2e.test`, name, passwordHash);
       await insertTestMembership(db, { organizationId, userId, role });
+      memberIds[key] = userId;
     }
+    const analyst = memberIds.analyst ?? "";
+    await withTransaction(db, async tx => {
+      const policy = await createPolicy(tx, actor, organizationId, {
+        service: "ntscout",
+        name: "Lecture des rapports",
+        document: READ_REPORTS,
+      });
+      const group = await createGroup(tx, actor, organizationId, { name: "Analystes" });
+      await addGroupMember(tx, actor, group.id, analyst);
+      await createAttachment(tx, actor, policy.id, { type: "group", groupId: group.id });
+      await createServiceGrant(tx, actor, organizationId, { service: "ntscout", userId: analyst });
+      // More than one page of the organization audit (50 rows).
+      for (let index = 0; index < 60; index += 1) {
+        await recordAudit(tx, {
+          action: "organization.updated",
+          outcome: "success",
+          actor: { type: "user", userId: memberIds.owner ?? "" },
+          requestId: crypto.randomUUID(),
+          resourceType: "organization",
+          resourceId: organizationId,
+          organizationId,
+          metadata: { fields: "name" },
+        });
+      }
+    });
+    await userWithPassword(db, `deletable.${project}@e2e.test`, "Hugo Blanc", passwordHash);
+    const suspended = await userWithPassword(db, `suspended.${project}@e2e.test`, "Zoé Petit", passwordHash);
+    await db
+      .update(schema.user)
+      .set({ status: "suspended" })
+      .where(sql`${schema.user.id} = ${suspended}`);
     for (const key of E2E_ACCOUNT_USERS) {
       await userWithPassword(db, `${key}.${project}@e2e.test`, `Alice ${key}`, passwordHash);
     }
@@ -217,13 +269,16 @@ try {
       db,
       await userWithPassword(db, `padmin.${project}@e2e.test`, "Paul Admin", passwordHash)
     );
-    const stepUp = await userWithPassword(db, `stepup.${project}@e2e.test`, "Sacha Admin", passwordHash);
-    await grantTestPlatformAdmin(db, stepUp);
-    await db.insert(schema.mfaEnrollments).values({
-      userId: stepUp,
-      encryptedSecret: keyring.encrypt("totp", required("E2E_ADMIN_TOTP_SECRET")),
-      verifiedAt: new Date(),
-    });
+    for (const key of E2E_ELEVATED_ADMINS) {
+      const name = key === "stepup" ? "Sacha Admin" : `Sacha ${key}`;
+      const userId = await userWithPassword(db, `${key}.${project}@e2e.test`, name, passwordHash);
+      await grantTestPlatformAdmin(db, userId);
+      await db.insert(schema.mfaEnrollments).values({
+        userId,
+        encryptedSecret: keyring.encrypt("totp", required("E2E_ADMIN_TOTP_SECRET")),
+        verifiedAt: new Date(),
+      });
+    }
   }
 
   await userWithPassword(db, required("E2E_USER_EMAIL"), "Alice E2E", passwordHash);
