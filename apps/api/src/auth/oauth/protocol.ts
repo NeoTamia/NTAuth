@@ -1,0 +1,469 @@
+// NTAuth's layer around the Better Auth OAuth endpoints, as a Better Auth plugin placed before
+// `oauthProvider` (its `onRequest` runs first). It replaces the v1 audited proxy:
+// - discovery filtered to what NTAuth serves, discovery and JWKS with public caching (SEC-17, SEC-35);
+// - userinfo refuses revoked tokens and ended sessions (SEC-01: issuer from AUTH_BASE_URL only);
+// - revocation of a JWT access token is persisted by `jti` (Better Auth cannot revoke JWTs);
+// - a replayed code also revokes the access tokens issued from it (RFC 6749 4.1.2);
+// - every protocol outcome is audited with the server request ID (SEC-06, P7 step 12).
+import { APIError, type BetterAuthPlugin } from "better-auth";
+import { createAuthMiddleware, isAPIError } from "better-auth/api";
+import { revokeAccessTokenJti } from "@neotamia/ntauth-database/repositories/oauth";
+import type { JWTPayload } from "jose";
+import { recordOAuthEvent } from "./audit";
+import {
+  currentAuthorizationRequest,
+  readAuthorizationCode,
+  readRefreshToken,
+  storedTokenHash,
+  type AuthorizationCodeGrant,
+  type RefreshTokenRecord,
+} from "./better-auth-internals";
+import { OAUTH_PAGES } from "./config";
+import type { OAuthBinding, OAuthRuntime } from "./context";
+import { filterDiscoveryDocument, publicCacheResponse } from "./discovery";
+import { serviceOfClient } from "./organization";
+
+export const NTAUTH_OAUTH_PLUGIN_ID = "ntauth-oauth";
+
+const DISCOVERY_PATHS = new Map([
+  ["/api/auth/.well-known/openid-configuration", "/api/auth/.well-known/openid-configuration"],
+  ["/.well-known/openid-configuration", "/api/auth/.well-known/openid-configuration"],
+  ["/.well-known/oauth-authorization-server/api/auth", "/.well-known/oauth-authorization-server/api/auth"],
+]);
+const JWKS_PATH = "/api/auth/jwks";
+/** JWT IDs of access tokens issued from one authorization code, kept for the code-replay revocation. */
+const CODE_TOKENS_PREFIX = "ntauth:oauth:code-tokens:";
+
+type Returned = unknown;
+
+interface TokenRequestState {
+  grantType: string | undefined;
+  clientId: string | undefined;
+  code?: AuthorizationCodeGrant | null;
+  codeId?: string;
+  refresh?: RefreshTokenRecord | null;
+}
+
+/** Structural check: the provider throws the `@better-auth/core` class, not this package's copy. */
+function isApiError(value: unknown): value is APIError {
+  return isAPIError(value);
+}
+
+function errorCodeOf(returned: Returned): string | undefined {
+  if (!isApiError(returned)) return undefined;
+  const body = returned.body as { error?: unknown; code?: unknown } | undefined;
+  if (typeof body?.error === "string") return body.error;
+  return typeof body?.code === "string" ? body.code : returned.status.toString();
+}
+
+/** Target of a redirecting answer: `302` (navigation) or `{ redirect: true, url }` (fetch). */
+function redirectTarget(returned: Returned): string | undefined {
+  if (isApiError(returned)) {
+    const headers = returned.headers as Headers | Record<string, string> | undefined;
+    const location = headers instanceof Headers ? headers.get("location") : headers?.location;
+    return typeof location === "string" ? location : undefined;
+  }
+  if (returned && typeof returned === "object" && (returned as { redirect?: unknown }).redirect === true) {
+    const url = (returned as { url?: unknown }).url;
+    return typeof url === "string" ? url : undefined;
+  }
+  return undefined;
+}
+
+function redirectError(target: string | undefined): string | undefined {
+  if (!target) return undefined;
+  const url = URL.parse(target, "https://ntauth.invalid");
+  return url?.searchParams.get("error") ?? undefined;
+}
+
+function isRedirect(returned: Returned): boolean {
+  return isApiError(returned) && returned.status === "FOUND";
+}
+
+function basicClientId(headers: Headers | undefined): string | undefined {
+  const header = headers?.get("authorization");
+  const match = header ? /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(header) : null;
+  if (!match?.[1]) return undefined;
+  const decoded = Buffer.from(match[1], "base64").toString("utf8");
+  const separator = decoded.indexOf(":");
+  return separator > 0 ? decodeURIComponent(decoded.slice(0, separator)) : undefined;
+}
+
+function bodyOf(context: { body?: unknown }): Record<string, unknown> {
+  return context.body && typeof context.body === "object" ? (context.body as Record<string, unknown>) : {};
+}
+
+function stringField(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function invalidToken(): APIError {
+  return new APIError(
+    "UNAUTHORIZED",
+    { error: "invalid_token", error_description: "invalid access token" },
+    { "WWW-Authenticate": 'Bearer error="invalid_token"' }
+  );
+}
+
+async function rememberCodeToken(runtime: OAuthRuntime, codeId: string, payload: JWTPayload): Promise<void> {
+  if (typeof payload.jti !== "string" || typeof payload.exp !== "number") return;
+  const key = `${CODE_TOKENS_PREFIX}${codeId}`;
+  const token = JSON.stringify({ jti: payload.jti, exp: payload.exp, sid: payload.sid, sub: payload.sub });
+  try {
+    await runtime.redis.send("ZADD", [key, String(payload.exp), token]);
+    await runtime.redis.send("EXPIRE", [key, String(31 * 24 * 60 * 60)]);
+  } catch {
+    // Redis down: the replay still revokes the refresh family; only this access token lives on (15 min).
+    runtime.logger.warn("oauth.code_tokens.unavailable");
+  }
+}
+
+async function revokeCodeTokens(runtime: OAuthRuntime, codeId: string, clientId: string): Promise<number> {
+  const nowSeconds = Math.floor(runtime.clock.now().getTime() / 1000);
+  let entries: string[] = [];
+  try {
+    entries = (await runtime.redis.send("ZRANGEBYSCORE", [
+      `${CODE_TOKENS_PREFIX}${codeId}`,
+      String(nowSeconds),
+      "+inf",
+    ])) as string[];
+  } catch {
+    runtime.logger.warn("oauth.code_tokens.unavailable");
+  }
+  let revoked = 0;
+  for (const entry of entries) {
+    const token = JSON.parse(entry) as { jti: string; exp: number; sid?: unknown; sub?: unknown };
+    if (typeof token.sid !== "string" || typeof token.sub !== "string") continue;
+    // oxlint-disable-next-line eslint/no-await-in-loop -- a few tokens per code at most.
+    await revokeAccessTokenJti(
+      runtime.db,
+      { jti: token.jti, clientId, sessionId: token.sid, userId: token.sub, expiresAt: new Date(token.exp * 1000) },
+      runtime.clock.now()
+    );
+    revoked += 1;
+  }
+  return revoked;
+}
+
+function decodePayload(token: unknown): JWTPayload | undefined {
+  if (typeof token !== "string") return undefined;
+  const part = token.split(".")[1];
+  if (!part) return undefined;
+  try {
+    return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as JWTPayload;
+  } catch {
+    return undefined;
+  }
+}
+
+export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
+  const internalRequests = new WeakSet<Request>();
+  const tokenRequests = new WeakMap<Request, TokenRequestState>();
+  const logoutHints = new WeakMap<Request, { userId: string; clientId: string | undefined }>();
+
+  async function proxied(runtime: OAuthRuntime, innerPath: string): Promise<Response> {
+    const inner = new Request(new URL(innerPath, runtime.publicOrigin), {
+      method: "GET",
+      headers: { accept: "application/json" },
+    });
+    internalRequests.add(inner);
+    return runtime.auth.handler(inner);
+  }
+
+  return {
+    id: NTAUTH_OAUTH_PLUGIN_ID,
+    init(context) {
+      // Non-redirectable authorization errors go to the web /error page (spec 5.2), on the public origin.
+      return { options: { onAPIError: { errorURL: `${new URL(context.baseURL).origin}${OAUTH_PAGES.error}` } } };
+    },
+    async onRequest(request) {
+      if (internalRequests.has(request)) return undefined;
+      const path = new URL(request.url).pathname;
+      const innerPath = DISCOVERY_PATHS.get(path) ?? (path === JWKS_PATH ? JWKS_PATH : undefined);
+      if (!innerPath) return undefined;
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return { response: new Response(null, { status: 405, headers: { allow: "GET, HEAD" } }) };
+      }
+      if (!binding.bound) return { response: new Response(null, { status: 503 }) };
+      const runtime = binding.runtime;
+      const response = await proxied(runtime, innerPath);
+      if (!response.ok) return { response };
+      const document = (await response.json()) as Record<string, unknown>;
+      const body = innerPath === JWKS_PATH ? document : filterDiscoveryDocument(document);
+      return { response: publicCacheResponse(request, body) };
+    },
+    hooks: {
+      before: [
+        {
+          matcher: context => context.path === "/oauth2/token",
+          handler: createAuthMiddleware(async context => {
+            if (!context.request || !binding.bound) return;
+            const runtime = binding.runtime;
+            const body = bodyOf(context);
+            const state: TokenRequestState = {
+              grantType: stringField(body, "grant_type"),
+              clientId: stringField(body, "client_id") ?? basicClientId(context.headers),
+            };
+            const code = stringField(body, "code");
+            const refresh = stringField(body, "refresh_token");
+            if (state.grantType === "authorization_code" && code) {
+              state.codeId = storedTokenHash(code);
+              state.code = await readAuthorizationCode(runtime.db, code);
+            } else if (state.grantType === "refresh_token" && refresh) {
+              state.refresh = await readRefreshToken(runtime.db, refresh);
+            }
+            tokenRequests.set(context.request, state);
+          }),
+        },
+        {
+          matcher: context => context.path === "/oauth2/userinfo",
+          handler: createAuthMiddleware(async context => {
+            if (!binding.bound) throw invalidToken();
+            const runtime = binding.runtime;
+            const header = context.headers?.get("authorization") ?? "";
+            const token = /^Bearer\s+(\S+)$/i.exec(header)?.[1] ?? stringField(bodyOf(context), "access_token");
+            if (!token) return;
+            let payload: JWTPayload;
+            try {
+              payload = await runtime.verifier.verifySignature(token, { typ: "at+jwt" });
+            } catch {
+              throw invalidToken();
+            }
+            const { sid, sub, jti } = payload as { sid?: unknown; sub?: unknown; jti?: unknown };
+            if (typeof sid !== "string" || typeof sub !== "string" || typeof jti !== "string") throw invalidToken();
+            if (!(await runtime.verifier.isActive({ sid, sub, jti }))) throw invalidToken();
+          }),
+        },
+        {
+          matcher: context => context.path === "/oauth2/end-session",
+          handler: createAuthMiddleware(async context => {
+            if (!context.request || !binding.bound) return;
+            const hint = new URL(context.request.url).searchParams.get("id_token_hint");
+            if (!hint) return;
+            try {
+              const payload = await binding.runtime.verifier.verifySignature(hint);
+              const audience = Array.isArray(payload.aud) ? payload.aud[0] : payload.aud;
+              if (typeof payload.sub === "string") {
+                logoutHints.set(context.request, { userId: payload.sub, clientId: audience });
+              }
+            } catch {
+              // Better Auth refuses the hint itself; nothing to audit as a logout.
+            }
+          }),
+        },
+      ],
+      after: [
+        {
+          matcher: context => context.path === "/oauth2/authorize",
+          handler: createAuthMiddleware(async context => {
+            // Only the browser's own authorize request; Better Auth re-dispatches authorize after
+            // sign-in, continue and consent, which are audited on their own endpoints.
+            if (!context.request || !binding.bound) return;
+            if (!new URL(context.request.url).pathname.endsWith("/oauth2/authorize")) return;
+            const runtime = binding.runtime;
+            const query = new URL(context.request.url).searchParams;
+            const clientId = query.get("client_id") ?? "unknown";
+            const returned = context.context.returned;
+            const target = redirectTarget(returned);
+            const error =
+              redirectError(target) ??
+              (isRedirect(returned) || !isApiError(returned) ? undefined : errorCodeOf(returned));
+            const userId = context.context.session?.user.id ?? null;
+            await recordOAuthEvent(runtime, {
+              action: "oauth.authorize",
+              outcome: error ? "denied" : "success",
+              actor: { type: "client", clientId, userId },
+              resourceType: "oauth_authorization",
+              service: await serviceOfClient(runtime, clientId).catch(() => null),
+              metadata: { error, prompt: query.get("prompt") ?? undefined },
+              request: context.request,
+            });
+          }),
+        },
+        {
+          matcher: context => context.path === "/oauth2/consent",
+          handler: createAuthMiddleware(async context => {
+            if (!binding.bound) return;
+            const runtime = binding.runtime;
+            const returned = context.context.returned;
+            const session = context.context.session;
+            if (!session || (isApiError(returned) && !isRedirect(returned))) return;
+            const request = await currentAuthorizationRequest();
+            const accepted = bodyOf(context).accept === true;
+            const error = redirectError(redirectTarget(returned));
+            if (accepted && error) return;
+            await recordOAuthEvent(runtime, {
+              action: accepted ? "oauth.consent.granted" : "oauth.consent.denied",
+              outcome: accepted ? "success" : "denied",
+              actor: { type: "user", userId: session.user.id },
+              resourceType: "oauth_consent",
+              resourceId: request?.clientId ?? null,
+              service: request ? await serviceOfClient(runtime, request.clientId) : null,
+              ...(accepted
+                ? {
+                    metadata: {
+                      scopes: (stringField(bodyOf(context), "scope") ?? request?.scopes.join(" ")) || undefined,
+                    },
+                  }
+                : {}),
+              ...(context.request ? { request: context.request } : {}),
+            });
+          }),
+        },
+        {
+          matcher: context => context.path === "/oauth2/token",
+          handler: createAuthMiddleware(async context => {
+            if (!context.request || !binding.bound) return;
+            const runtime = binding.runtime;
+            const state = tokenRequests.get(context.request);
+            if (!state) return;
+            const returned = context.context.returned;
+            const clientId = state.clientId ?? "unknown";
+            const service = await serviceOfClient(runtime, clientId).catch(() => null);
+            const userId = state.code?.userId ?? state.refresh?.userId ?? null;
+            const organizationId = state.code?.organizationId ?? state.refresh?.organizationId ?? null;
+            const base = {
+              actor: { type: "client" as const, clientId, userId },
+              resourceType: "oauth_token",
+              organizationId,
+              service,
+              request: context.request,
+            };
+            if (!isApiError(returned)) {
+              const tokens = (returned ?? {}) as { access_token?: unknown; scope?: unknown };
+              const payload = decodePayload(tokens.access_token);
+              const codeId = state.codeId ?? state.refresh?.authorizationCodeId ?? undefined;
+              if (payload && codeId) await rememberCodeToken(runtime, codeId, payload);
+              const scopes = typeof tokens.scope === "string" ? tokens.scope : undefined;
+              await recordOAuthEvent(runtime, {
+                ...base,
+                ...(state.grantType === "refresh_token"
+                  ? { action: "oauth.token.refreshed" as const, metadata: { scopes } }
+                  : { action: "oauth.token.issued" as const, metadata: { grantType: state.grantType, scopes } }),
+                outcome: "success",
+                resourceId: typeof payload?.jti === "string" ? payload.jti : null,
+              });
+              return;
+            }
+            const error = errorCodeOf(returned);
+            if (state.grantType === "refresh_token" && state.refresh?.revoked && state.refresh.clientId === clientId) {
+              await recordOAuthEvent(runtime, {
+                ...base,
+                action: "oauth.refresh.replay_detected",
+                outcome: "denied",
+                resourceId: state.refresh.id,
+              });
+              return;
+            }
+            let revokedTokens: number | undefined;
+            if (
+              state.grantType === "authorization_code" &&
+              state.codeId &&
+              state.code === null &&
+              error === "invalid_grant"
+            ) {
+              revokedTokens = await revokeCodeTokens(runtime, state.codeId, clientId);
+            }
+            await recordOAuthEvent(runtime, {
+              ...base,
+              action: "oauth.token.denied",
+              outcome: "denied",
+              metadata: { grantType: state.grantType, error },
+            });
+            if (revokedTokens) {
+              await recordOAuthEvent(runtime, {
+                ...base,
+                action: "oauth.refresh.replay_detected",
+                outcome: "denied",
+                resourceId: state.codeId,
+                metadata: { revokedTokens },
+              });
+            }
+          }),
+        },
+        {
+          matcher: context => context.path === "/oauth2/revoke",
+          handler: createAuthMiddleware(async context => {
+            if (!binding.bound) return;
+            const runtime = binding.runtime;
+            const returned = context.context.returned;
+            const body = bodyOf(context);
+            const clientId = stringField(body, "client_id") ?? basicClientId(context.headers);
+            const token = stringField(body, "token");
+            const base = {
+              actor: { type: "client" as const, clientId: clientId ?? "unknown" },
+              resourceType: "oauth_token",
+              ...(context.request ? { request: context.request } : {}),
+            };
+            if (!isApiError(returned)) {
+              await recordOAuthEvent(runtime, {
+                ...base,
+                action: "oauth.token.revoked",
+                outcome: "success",
+                metadata: { tokenType: stringField(body, "token_type_hint") ?? "refresh_token" },
+              });
+              return;
+            }
+            const error = errorCodeOf(returned);
+            // Client authentication failures and a missing token keep their error.
+            if (!token || !clientId || error === "invalid_client" || returned.statusCode === 401) return;
+            const idempotent = new Response(null, { status: 200, headers: { "cache-control": "no-store" } });
+            // Better Auth 1.7.32 answers 400 for an unknown or already revoked token (its `catch` never
+            // matches); RFC 7009 2.2 wants 200. A Response, because the error status would be kept.
+            if (error !== "unsupported_token_type") return idempotent;
+            // `unsupported_token_type` comes only for a valid JWT of this issuer, after the client was
+            // authenticated: persist the revocation of its `jti`.
+            let payload: JWTPayload | undefined;
+            try {
+              payload = await runtime.verifier.verifySignature(token);
+            } catch {
+              payload = undefined;
+            }
+            const { jti, sid, sub, exp, client_id: tokenClient } = (payload ?? {}) as Record<string, unknown>;
+            if (
+              typeof jti === "string" &&
+              typeof sid === "string" &&
+              typeof sub === "string" &&
+              typeof exp === "number" &&
+              tokenClient === clientId
+            ) {
+              await revokeAccessTokenJti(
+                runtime.db,
+                { jti, clientId, sessionId: sid, userId: sub, expiresAt: new Date(exp * 1000) },
+                runtime.clock.now()
+              );
+              await recordOAuthEvent(runtime, {
+                ...base,
+                actor: { type: "client", clientId, userId: sub },
+                action: "oauth.token.revoked",
+                outcome: "success",
+                resourceId: jti,
+                metadata: { tokenType: "access_token" },
+              });
+            }
+            // RFC 7009 2.2: a token of another client is left alone, with the same 200 answer.
+            return idempotent;
+          }),
+        },
+        {
+          matcher: context => context.path === "/oauth2/end-session",
+          handler: createAuthMiddleware(async context => {
+            if (!context.request || !binding.bound) return;
+            const hint = logoutHints.get(context.request);
+            const returned = context.context.returned;
+            if (!hint || (isApiError(returned) && !isRedirect(returned))) return;
+            await recordOAuthEvent(binding.runtime, {
+              action: "oauth.logout",
+              outcome: "success",
+              actor: { type: "client", clientId: hint.clientId ?? "unknown", userId: hint.userId },
+              resourceType: "oauth_session",
+              metadata: { redirected: redirectTarget(returned) !== undefined },
+              request: context.request,
+            });
+          }),
+        },
+      ],
+    },
+  } satisfies BetterAuthPlugin;
+}
