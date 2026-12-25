@@ -1,23 +1,40 @@
 import { defineConfig, devices } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 
-// Dedicated ports: 8080 and 3100 are often taken locally. The browser only talks to the web origin,
-// which proxies /api/** to the API (spec 2.6), so the issuer is the web origin.
+// End-to-end suite against the real stack (spec 6.4, SEC-08): the API on the test database and
+// Redis, the production build of the web app, the test resource server of lot L5 and the NTScout
+// test relying party (HTTPS, tooling/e2e/ntscout-rp). The browser only talks to the web origin,
+// which proxies /api/** to the API (spec 2.6), so the issuer is the web origin. Dedicated ports:
+// 8080 and 3100 are often taken locally.
 const apiPort = 58180;
 const webPort = 58100;
+const resourcePort = 58190;
+const rpPort = 58143;
 const apiBaseURL = `http://127.0.0.1:${apiPort}`;
 const webBaseURL = `http://127.0.0.1:${webPort}`;
+const issuer = `${webBaseURL}/api/auth`;
+// `*.localhost` resolves to loopback in Chromium; Better Auth refuses exact loopback hosts for web clients.
+const rpOrigin = `https://ntscout-rp.localhost:${rpPort}`;
 const databaseURL = process.env.TEST_DATABASE_URL;
 const redisURL = process.env.TEST_REDIS_URL;
 
 if (!databaseURL || !redisURL) throw new Error("TEST_DATABASE_URL and TEST_REDIS_URL are required for browser tests");
 
-// Secrets and the seeded password are generated per run and never written to disk.
+// Secrets, the seeded password and the admin TOTP secret are generated per run and never written to disk.
 const key = () => randomBytes(32).toString("base64");
+const base32 = (bytes: Buffer) => {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const byte of bytes) bits += byte.toString(2).padStart(8, "0");
+  return (bits.match(/.{1,5}/g) ?? []).map(chunk => alphabet[Number.parseInt(chunk.padEnd(5, "0"), 2)]).join("");
+};
 process.env.E2E_BETTER_AUTH_SECRETS ??= `1:${key()}`;
 process.env.E2E_DATA_ENCRYPTION_KEYS ??= `v1:${key()}`;
 process.env.E2E_USER_EMAIL ??= "alice.e2e@example.test";
 process.env.E2E_USER_PASSWORD ??= `Pw-${randomBytes(15).toString("base64url")}`;
+process.env.E2E_ADMIN_TOTP_SECRET ??= base32(randomBytes(20));
+process.env.E2E_RP_ORIGIN = rpOrigin;
+process.env.E2E_ISSUER = issuer;
 
 export default defineConfig({
   expect: { timeout: 10_000 },
@@ -28,47 +45,79 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   testDir: "./apps/web/tests/e2e",
   testMatch: "**/*.e2e.ts",
-  timeout: 45_000,
+  timeout: 60_000,
   use: {
     baseURL: webBaseURL,
+    locale: "fr-FR",
+    timezoneId: "Europe/Paris",
+    // The test RP serves a throwaway self-signed certificate.
+    ignoreHTTPSErrors: true,
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
     video: "retain-on-failure",
   },
   webServer: [
     {
-      // Playwright starts web servers before any global setup: the seed (migrations, reset, user)
-      // runs first in the same command, so the API never boots on another run's data.
+      // Playwright starts web servers before any global setup: the seed (migrations, reset, users,
+      // NTScout) runs first in the same command, so the API never boots on another run's data.
       command: "bun apps/api/tests/support/e2e-seed.ts && bun apps/api/src/index.ts",
       env: {
         ...process.env,
         API_HOST: "127.0.0.1",
         API_PORT: String(apiPort),
-        AUTH_BASE_URL: `${webBaseURL}/api/auth`,
+        AUTH_BASE_URL: issuer,
         TRUSTED_ORIGINS: webBaseURL,
         TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
         DATABASE_URL: databaseURL,
         REDIS_URL: redisURL,
         BETTER_AUTH_SECRETS: process.env.E2E_BETTER_AUTH_SECRETS,
         DATA_ENCRYPTION_KEYS: process.env.E2E_DATA_ENCRYPTION_KEYS,
+        // Every test signs users in from the same loopback address; the limits have their own suite.
+        RATE_LIMIT_ENABLED: "false",
         NODE_ENV: "test",
       },
       reuseExistingServer: false,
-      timeout: 60_000,
+      // E2E_SERVER_LOGS=1 prints the API's JSON logs (never DEBUG: it turns on Nuxt's timing build).
+      stdout: process.env.E2E_SERVER_LOGS ? "pipe" : "ignore",
+      timeout: 90_000,
       url: `${apiBaseURL}/ready`,
     },
     {
-      // Nuxt directly, not the `dev` script: nook-run would move it to its own route and port.
-      command: `cd apps/web && bun --bun nuxt dev --host 127.0.0.1 --port ${webPort}`,
+      // The production build: the CSP and security headers under test are the shipped ones (SEC-30).
+      command: "cd apps/web && bun --bun nuxt build && bun .output/server/index.mjs",
       env: {
         ...process.env,
-        NODE_ENV: "test",
+        HOST: "127.0.0.1",
+        PORT: String(webPort),
+        NITRO_HOST: "127.0.0.1",
+        NITRO_PORT: String(webPort),
         NUXT_API_BASE_URL: apiBaseURL,
         NUXT_PUBLIC_ORIGIN: webBaseURL,
       },
       reuseExistingServer: false,
-      timeout: 90_000,
+      timeout: 240_000,
       url: `${webBaseURL}/signed-out`,
+    },
+    {
+      // Lot L5's resource server: `@neotamia/elysia-auth` against the web origin (JWKS and policies).
+      command: "bun tooling/e2e/resource-server/server.ts",
+      env: { ...process.env, NTAUTH_BASE_URL: webBaseURL, RESOURCE_SERVER_PORT: String(resourcePort) },
+      reuseExistingServer: false,
+      timeout: 30_000,
+      url: `http://127.0.0.1:${resourcePort}/reports/0`,
+    },
+    {
+      command: "bun tooling/e2e/ntscout-rp/server.ts",
+      env: {
+        ...process.env,
+        NTAUTH_ISSUER: issuer,
+        RESOURCE_SERVER: `http://127.0.0.1:${resourcePort}`,
+        RP_PORT: String(rpPort),
+      },
+      ignoreHTTPSErrors: true,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      url: `https://127.0.0.1:${rpPort}/`,
     },
   ],
   workers: 1,
