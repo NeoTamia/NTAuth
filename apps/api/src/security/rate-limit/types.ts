@@ -1,4 +1,4 @@
-// Frozen by the socle (spec 6.5): lot L1 writes the rules in rules.ts with this shape.
+// Shape of the rate-limit rules (socle, spec 6.5); the rules themselves are in rules.ts.
 
 export interface RateLimitInput {
   request: Request;
@@ -15,6 +15,11 @@ export interface RateLimitRule {
   path: string | RegExp;
   limit: number;
   windowSeconds: number;
+  /**
+   * The rule locks one account or one credential out (not a whole IP): the first rejection of a
+   * window is audited as `rate_limit.locked`. Bounded to one event per subject and window.
+   */
+  lockout?: boolean;
   /**
    * Subject of the bucket (IP, token, email...), hashed with SHA-256 before it reaches a store
    * key, so keys never contain a token or a `client_id` in clear (SEC-09). Return undefined to

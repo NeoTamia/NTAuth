@@ -4,6 +4,8 @@ import type { RateLimitInput, RateLimitRule } from "./types";
 export interface RateLimitRejection {
   ruleId: string;
   retryAfterSeconds: number;
+  /** A lockout rule was crossed by this very request (first rejection of the window): audit it. */
+  lockedNow: boolean;
 }
 
 export interface RateLimiter {
@@ -38,7 +40,11 @@ export function createRateLimiter(options: {
         // oxlint-disable-next-line eslint/no-await-in-loop -- see above.
         const hit = await options.store.hit(`ntauth:rl:${rule.id}:${sha256(subject)}`, rule.windowSeconds * 1000);
         if (hit.count > rule.limit) {
-          return { ruleId: rule.id, retryAfterSeconds: Math.max(1, Math.ceil(hit.resetInMs / 1000)) };
+          return {
+            ruleId: rule.id,
+            retryAfterSeconds: Math.max(1, Math.ceil(hit.resetInMs / 1000)),
+            lockedNow: rule.lockout === true && hit.count === rule.limit + 1,
+          };
         }
       }
       return undefined;

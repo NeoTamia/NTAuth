@@ -2,6 +2,7 @@
 // and security headers (SEC-06, SEC-30), OAuth CORS, CSRF (SEC-07), rate limits (SEC-09), then the
 // Better Auth whitelist (SEC-17) and the lot routes. Errors always leave through `problemOf` (SEC-18).
 import { openapi } from "@elysia/openapi";
+import { recordAudit } from "@neotamia/ntauth-database";
 import { normalizeRoute } from "@neotamia/ntauth-observability";
 import { Elysia, setupTypebox } from "elysia";
 import { version } from "../package.json";
@@ -12,7 +13,7 @@ import { beginRequest, requestContext, requestIdOf } from "./http/request-contex
 import { oauthCorsHeaders, securityHeaders } from "./http/security-headers";
 import { createRoutes, type RouteDependencies } from "./routes/registry";
 import { resolveClientIp, type Cidr } from "./security/client-ip";
-import type { RateLimiter } from "./security/rate-limit";
+import type { RateLimiter, RateLimitRejection } from "./security/rate-limit";
 
 // Routes use the shared TypeBox contracts instead of Elysia's `t`, so a bundled build would drop
 // Elysia's implicit TypeBox registration and fail to compile validated routes.
@@ -29,6 +30,27 @@ export interface AppDependencies extends RouteDependencies {
   readiness: () => Promise<{ database: boolean; redis: boolean }>;
   /** TCP peer of a request; injected by tests, which call `app.handle` without a server. */
   peerAddress?: (request: Request) => string | undefined;
+}
+
+/**
+ * `rate_limit.locked` (SEC-27): once per subject and window, for the rules that lock one account or
+ * one credential out. The subject stays out of the event (it is an email or a token). An audit
+ * outage only costs the event, never the 429.
+ */
+async function auditLockout(deps: AppDependencies, requestId: string, rejection: RateLimitRejection): Promise<void> {
+  try {
+    await recordAudit(deps.db, {
+      action: "rate_limit.locked",
+      outcome: "denied",
+      actor: { type: "system" },
+      requestId,
+      resourceType: "rate_limit",
+      resourceId: rejection.ruleId,
+      metadata: { rule: rejection.ruleId, retryAfterSeconds: rejection.retryAfterSeconds },
+    });
+  } catch {
+    deps.logger.warn("audit.write_failed", { action: "rate_limit.locked" });
+  }
 }
 
 export function createApp(deps: AppDependencies) {
@@ -62,6 +84,7 @@ export function createApp(deps: AppDependencies) {
           deps.metrics.increment("ntauth_rate_limit_rejections_total", "Requests rejected by rate limits", {
             rule: rejection.ruleId,
           });
+          if (rejection.lockedNow) await auditLockout(deps, requestId, rejection);
           return problemOf(requestId, "RATE_LIMITED", { retryAfterSeconds: rejection.retryAfterSeconds });
         }
       })

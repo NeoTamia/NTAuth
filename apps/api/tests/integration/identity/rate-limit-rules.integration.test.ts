@@ -3,12 +3,14 @@
 // OAuth endpoints answer with their own protocol errors (unknown client, invalid grant): any
 // status other than 429 means the limiter let the request through.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { runMigrations } from "@neotamia/ntauth-database";
-import { testDatabaseUrl } from "@neotamia/ntauth-database/test-support";
+import { runMigrations, schema } from "@neotamia/ntauth-database";
+import { resetDatabase, testDatabaseUrl } from "@neotamia/ntauth-database/test-support";
 import { fixtures } from "@neotamia/ntauth-test-utils";
+import { eq } from "drizzle-orm";
 import { createRuntime, type Runtime } from "@/runtime";
 import { RATE_LIMIT_RULES } from "@/security/rate-limit";
 import { TEST_ORIGIN, testApiEnv } from "../../support/env";
+import { createUserWithPassword } from "../../support/runtime";
 import { createIdentityHarness, type IdentityHarness } from "./helpers";
 
 let harness: IdentityHarness;
@@ -222,5 +224,56 @@ describe("SEC-25 invitation limits", () => {
     const keys = (await harness.runtime.redis.send("KEYS", ["ntauth:rl:invitation*"])) as string[];
     expect(keys.length).toBeGreaterThan(0);
     for (const key of keys) expect(key).toMatch(/^ntauth:rl:invitation_[a-z]+:[0-9a-f]{64}$/);
+  });
+});
+
+describe("SEC-27 sign-in and lockout audit", () => {
+  const auditOf = (action: string) =>
+    harness.runtime.connection.db.select().from(schema.auditEvents).where(eq(schema.auditEvents.action, action));
+
+  test("SEC-27 crossing a lockout rule writes one rate_limit.locked event per window, without the subject", async () => {
+    await resetDatabase(harness.runtime.connection.db);
+    const statuses: number[] = [];
+    for (let index = 0; index < 13; index += 1) {
+      statuses.push(await send(harness.runtime, "/api/auth/sign-in/email", signInBody("frank@example.test")));
+    }
+    expect(statuses.slice(10)).toEqual([429, 429, 429]);
+    const events = await auditOf("rate_limit.locked");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ outcome: "denied", actorType: "system", resourceId: "auth_sign_in" });
+    expect(events[0]?.metadata).toMatchObject({ rule: "auth_sign_in" });
+    expect(JSON.stringify(events[0])).not.toContain("frank");
+    // An IP-wide rule is not audited: it says nothing about one account.
+    const ipRules = RATE_LIMIT_RULES.filter(rule => rule.id.endsWith("_ip"));
+    expect(ipRules.length).toBeGreaterThan(0);
+    expect(ipRules.every(rule => rule.lockout !== true)).toBe(true);
+  });
+
+  test("SEC-27 auth.sign_in is audited on success and refusal, with the account ID and never the email or password", async () => {
+    await resetDatabase(harness.runtime.connection.db);
+    const user = await createUserWithPassword(harness.runtime);
+    const ok = await harness.runtime.app.handle(
+      new Request(`${TEST_ORIGIN}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: TEST_ORIGIN },
+        body: JSON.stringify({ email: user.email, password: user.password }),
+      })
+    );
+    expect(ok.status).toBe(200);
+    expect(await send(harness.runtime, "/api/auth/sign-in/email", signInBody(user.email))).toBe(401);
+    expect(await send(harness.runtime, "/api/auth/sign-in/email", signInBody("nobody@example.test"))).toBe(401);
+
+    const events = await auditOf("auth.sign_in");
+    expect(events.map(event => event.outcome).toSorted()).toEqual(["denied", "denied", "success"]);
+    const success = events.find(event => event.outcome === "success");
+    expect(success).toMatchObject({ actorType: "user", actorUserId: user.id, resourceType: "session" });
+    expect(success?.requestId).toBe(ok.headers.get("x-request-id") ?? "");
+    const refusals = events.filter(event => event.outcome === "denied");
+    expect(refusals.map(event => event.resourceId).toSorted()).toEqual([null, user.id].toSorted());
+    for (const event of refusals) expect(event.metadata).toEqual({ reason: "invalid_credentials" });
+    const serialized = JSON.stringify(events);
+    for (const secret of [user.email, user.password, "wrong-password-123", "nobody@example.test"]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });

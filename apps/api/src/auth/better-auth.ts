@@ -1,12 +1,13 @@
 // Better Auth core (S6): email and password only, sessions in PostgreSQL, no sign-up, no IP. Lot L4
 // injects the OAuth plugins (`jwt`, `oauthProvider`) through `extension`; this file stays frozen.
 import { drizzleAdapter } from "@better-auth/drizzle-adapter/relations-v2";
-import { schema, type Database } from "@neotamia/ntauth-database";
+import { recordAudit, schema, type Database } from "@neotamia/ntauth-database";
 import { APIError, betterAuth, type BetterAuthPlugin } from "better-auth";
 import { createAuthMiddleware } from "better-auth/api";
 import { symmetricDecrypt } from "better-auth/crypto";
 import { sql } from "drizzle-orm";
 import type { BetterAuthSecret } from "../env";
+import { requestIdOf } from "../http/request-context";
 import type { AuthPathRule } from "./paths";
 import { minimizeUserAgent } from "./user-agent";
 
@@ -32,12 +33,46 @@ export const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60;
 // Same message and status as a wrong password: a disabled account is not revealed (P2, 5.2).
 const INVALID_CREDENTIALS = { code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password" };
 
-async function signInAllowed(db: Database, email: string): Promise<boolean> {
-  const rows = await db.execute<{ allowed: boolean }>(
-    sql`select (status = 'active' and email_verified) as allowed from "user" where email = ${email.trim().toLowerCase()}`
+async function accountOf(db: Database, email: string): Promise<{ id: string; allowed: boolean } | undefined> {
+  const rows = await db.execute<{ id: string; allowed: boolean }>(
+    sql`select id, (status = 'active' and email_verified) as allowed from "user" where email = ${email.trim().toLowerCase()}`
   );
-  // Unknown emails fall through to Better Auth, which answers the same error.
-  return rows[0]?.allowed ?? true;
+  return rows[0];
+}
+
+type SignInOutcome =
+  | { outcome: "success"; userId: string; sessionId: string }
+  | { outcome: "denied"; reason: "invalid_credentials" | "account_inactive"; userId: string | null };
+
+/**
+ * `auth.sign_in` audit (SEC-27). Better Auth owns the sign-in transaction, so the event is written
+ * right after it; a failed write is never turned into a sign-in failure. A refused attempt names the
+ * targeted account by ID when it exists, never by email, and never carries the password.
+ */
+async function auditSignIn(db: Database, request: Request | undefined, event: SignInOutcome): Promise<void> {
+  try {
+    await recordAudit(db, {
+      action: "auth.sign_in",
+      outcome: event.outcome,
+      actor: event.outcome === "success" ? { type: "user", userId: event.userId } : { type: "system" },
+      requestId: request ? requestIdOf(request) : crypto.randomUUID(),
+      resourceType: event.outcome === "success" ? "session" : "user",
+      resourceId: event.outcome === "success" ? event.sessionId : event.userId,
+      metadata: event.outcome === "denied" ? { reason: event.reason } : {},
+    });
+  } catch {
+    // The request log still records the sign-in; an audit outage must not lock everyone out.
+  }
+}
+
+/** An APIError of any copy of better-call (an `instanceof` check would depend on module identity). */
+function isRefusal(value: unknown): boolean {
+  return value instanceof Error && typeof (value as { statusCode?: unknown }).statusCode === "number";
+}
+
+function emailOf(body: unknown): string | undefined {
+  const email = (body as { email?: unknown } | undefined)?.email;
+  return typeof email === "string" ? email : undefined;
 }
 
 export function createAuth(options: CreateAuthOptions) {
@@ -86,9 +121,31 @@ export function createAuth(options: CreateAuthOptions) {
     hooks: {
       before: createAuthMiddleware(async context => {
         if (context.path !== "/sign-in/email") return;
-        const email = (context.body as { email?: unknown } | undefined)?.email;
-        if (typeof email === "string" && !(await signInAllowed(db, email))) {
+        const email = emailOf(context.body);
+        // Unknown emails fall through to Better Auth, which answers the same error.
+        const account = email === undefined ? undefined : await accountOf(db, email);
+        if (account && !account.allowed) {
+          await auditSignIn(db, context.request, { outcome: "denied", reason: "account_inactive", userId: account.id });
           throw new APIError("UNAUTHORIZED", INVALID_CREDENTIALS);
+        }
+      }),
+      after: createAuthMiddleware(async context => {
+        if (context.path !== "/sign-in/email") return;
+        const created = context.context.newSession;
+        if (created) {
+          await auditSignIn(db, context.request, {
+            outcome: "success",
+            userId: created.user.id,
+            sessionId: created.session.id,
+          });
+        } else if (isRefusal(context.context.returned)) {
+          const email = emailOf(context.body);
+          const account = email === undefined ? undefined : await accountOf(db, email);
+          await auditSignIn(db, context.request, {
+            outcome: "denied",
+            reason: "invalid_credentials",
+            userId: account?.id ?? null,
+          });
         }
       }),
     },

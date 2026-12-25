@@ -76,8 +76,11 @@ const rule = (
   path: string | RegExp,
   limit: number,
   windowSeconds: number,
-  subject: RateLimitRule["subject"]
-): RateLimitRule => ({ id, methods, path, limit, windowSeconds, subject });
+  subject: RateLimitRule["subject"],
+  options: { lockout?: boolean } = {}
+): RateLimitRule => ({ id, methods, path, limit, windowSeconds, subject, ...options });
+/** Rules keyed by one account or one credential: crossing them is audited (`rate_limit.locked`). */
+const LOCKOUT = { lockout: true } as const;
 
 const POST = ["POST"] as const;
 const SIGN_IN = "/api/auth/sign-in/email";
@@ -89,14 +92,15 @@ const OAUTH_INTERACTION_PATHS =
 export const RATE_LIMIT_RULES: readonly RateLimitRule[] = Object.freeze([
   // Sign-in (P2). Keyed by email and IP together: an attacker elsewhere cannot lock a victim out,
   // and the lockout rule stops a burst from one place for 15 minutes (SEC-28: the 11th try fails).
-  rule("auth_sign_in", POST, SIGN_IN, 10, MINUTE, byBodyField(["email"], { normalize: true, withIp: true })),
+  rule("auth_sign_in", POST, SIGN_IN, 10, MINUTE, byBodyField(["email"], { normalize: true, withIp: true }), LOCKOUT),
   rule(
     "auth_sign_in_lockout",
     POST,
     SIGN_IN,
     20,
     QUARTER_HOUR,
-    byBodyField(["email"], { normalize: true, withIp: true })
+    byBodyField(["email"], { normalize: true, withIp: true }),
+    LOCKOUT
   ),
   rule("auth_sign_in_ip", POST, SIGN_IN, 60, MINUTE, byIp),
 
@@ -110,7 +114,7 @@ export const RATE_LIMIT_RULES: readonly RateLimitRule[] = Object.freeze([
     byBodyField(["email"], { normalize: true })
   ),
   rule("password_forgot_ip", POST, "/api/v1/password/forgot", 20, QUARTER_HOUR, byIp),
-  rule("password_reset", POST, "/api/v1/password/reset", 5, QUARTER_HOUR, byBodyField(["token"])),
+  rule("password_reset", POST, "/api/v1/password/reset", 5, QUARTER_HOUR, byBodyField(["token"]), LOCKOUT),
   rule("password_reset_ip", POST, "/api/v1/password/reset", 20, QUARTER_HOUR, byIp),
   rule("password_change", POST, "/api/v1/password/change", 10, QUARTER_HOUR, bySession),
 
@@ -121,13 +125,13 @@ export const RATE_LIMIT_RULES: readonly RateLimitRule[] = Object.freeze([
 
   // Invitations (SEC-25, lot L2 routes): by token hash and by IP.
   rule("invitation_preview", POST, "/api/v1/invitations/preview", 20, QUARTER_HOUR, byBodyField(["token"])),
-  rule("invitation_accept", POST, "/api/v1/invitations/accept", 5, QUARTER_HOUR, byBodyField(["token"])),
+  rule("invitation_accept", POST, "/api/v1/invitations/accept", 5, QUARTER_HOUR, byBodyField(["token"]), LOCKOUT),
   rule("invitation_ip", POST, INVITATION_TOKEN_PATHS, 30, 5 * MINUTE, byIp),
 
   // OAuth (SEC-09, lot L4 routes). authorize: per IP only. token: per presented code or refresh
   // token (10/min), plus a high per-IP ceiling for NATs and the NTScout BFF.
   rule("oauth_authorize_ip", ["GET", "HEAD"], "/api/auth/oauth2/authorize", 60, MINUTE, byIp),
-  rule("oauth_token", POST, "/api/auth/oauth2/token", 10, MINUTE, byBodyField(["refresh_token", "code"])),
+  rule("oauth_token", POST, "/api/auth/oauth2/token", 10, MINUTE, byBodyField(["refresh_token", "code"]), LOCKOUT),
   rule("oauth_token_ip", POST, "/api/auth/oauth2/token", 600, MINUTE, byIp),
   rule("oauth_interaction_ip", POST, OAUTH_INTERACTION_PATHS, 120, MINUTE, byIp),
   rule("oauth_revoke_ip", POST, "/api/auth/oauth2/revoke", 600, MINUTE, byIp),
