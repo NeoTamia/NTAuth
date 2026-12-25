@@ -17,7 +17,16 @@ export const DateTimeSchema = Type.Codec(Type.String({ format: "date-time" }))
   .Decode(value => new Date(value))
   .Encode((value: Date) => value.toISOString());
 export const EmailSchema = Type.String({ minLength: 3, maxLength: 320, format: "email" });
-export const DisplayNameSchema = Type.String({ minLength: 1, maxLength: 160, pattern: ".*\\S.*" });
+/**
+ * One line of text with at least one visible character. Control characters (line breaks included)
+ * and the Unicode line and paragraph separators are refused (V2-10): names are interpolated into
+ * emails, where a line break would let a name pose as a paragraph or a link of the message.
+ */
+export const DisplayNameSchema = Type.String({
+  minLength: 1,
+  maxLength: 160,
+  pattern: "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+});
 export const PasswordSchema = Type.String({ minLength: 12, maxLength: 128 });
 export const SlugSchema = Type.String({ minLength: 1, maxLength: 80, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$" });
 export const ServiceKeySchema = Type.String({ pattern: "^[a-z][a-z0-9-]{0,62}$" });

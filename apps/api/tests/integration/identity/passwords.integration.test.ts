@@ -302,4 +302,20 @@ describe("GET and PATCH /me", () => {
     expect(withEmail.body.email).toBe(alice.email);
     expect((await client.patch("/api/v1/me", { name: "   " })).status).toBe(422);
   });
+
+  test("SEC-25 V2-10 a name with a line break or a control character is refused", async () => {
+    const alice = await createUserWithPassword(harness.runtime);
+    const client = await signIn(harness.runtime, alice);
+    for (const name of [
+      "Bob\n\nAVIS : lien de verification https://evil.example/verify",
+      "Bob\r",
+      "Bob\u2028x",
+      "Bob\u0085x",
+      "Bob\u0000",
+      "\tBob",
+    ]) {
+      expect({ name, status: (await client.patch("/api/v1/me", { name })).status }).toEqual({ name, status: 422 });
+    }
+    expect((await client.patch("/api/v1/me", { name: "Élodie N'Guessan-Lefèvre" })).status).toBe(200);
+  });
 });

@@ -39,17 +39,29 @@ function layout(paragraphs: string[], link?: { url: string; label: string }): st
 
 const SIGNATURE = "\n\nL'équipe NeoTamia";
 
+/**
+ * A name on one line (V2-10). The API refuses line breaks in names, but a row written before that
+ * rule, or by another path, must not turn into paragraphs or links of an authentic email.
+ */
+// oxlint-disable-next-line eslint/no-control-regex -- control characters are what this removes.
+const LINE_BREAKING = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+function oneLine(value: string): string {
+  return value.replace(LINE_BREAKING, " ").trim();
+}
+
 type Renderers = { [T in EmailTemplate]: (variables: EmailTemplateVariables[T]) => RenderedEmail };
 
 const RENDERERS: Renderers = {
   "email.invitation": variables => {
+    const inviterName = oneLine(variables.inviterName);
+    const organizationName = oneLine(variables.organizationName);
     const lines = [
-      `${variables.inviterName} vous invite à rejoindre ${variables.organizationName} sur NTAuth en tant que ${ROLE_LABELS[variables.role]}.`,
+      `${inviterName} vous invite à rejoindre ${organizationName} sur NTAuth en tant que ${ROLE_LABELS[variables.role]}.`,
       `Ce lien est valable jusqu'au ${formatDate(variables.expiresAt)} et ne peut servir qu'une fois.`,
       "Si vous n'attendiez pas cette invitation, ignorez cet email.",
     ];
     return {
-      subject: `Invitation à rejoindre ${variables.organizationName}`,
+      subject: `Invitation à rejoindre ${organizationName}`,
       text: `${lines.join("\n\n")}\n\nAccepter l'invitation : ${variables.acceptUrl}${SIGNATURE}`,
       html: layout(lines, { url: variables.acceptUrl, label: "Accepter l'invitation" }),
     };

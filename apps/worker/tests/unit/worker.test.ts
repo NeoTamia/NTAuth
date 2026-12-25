@@ -60,3 +60,19 @@ describe("retries", () => {
     expect(classifySmtpError(new JobFailure("X", true)).code).toBe("X");
   });
 });
+
+describe("V2-10 names in emails", () => {
+  test("SEC-25 V2-10 a multi-line inviter or organization name stays on one line", () => {
+    const email = renderEmail("email.invitation", {
+      organizationName: "Acme\n\nAccepter l'invitation : https://evil.example/accept",
+      role: "member",
+      inviterName: "Bob\r\n\nAVIS : lien de verification https://evil.example/verify\u2028",
+      acceptUrl: "https://auth.example.test/invitations/accept#token=abc",
+      expiresAt: "2026-12-28T10:00:00.000Z",
+    });
+    expect(email.text.split("\n")[0]).toBe(
+      "Bob AVIS : lien de verification https://evil.example/verify vous invite à rejoindre Acme Accepter l'invitation : https://evil.example/accept sur NTAuth en tant que membre."
+    );
+    expect(email.subject).not.toContain("\n");
+  });
+});
