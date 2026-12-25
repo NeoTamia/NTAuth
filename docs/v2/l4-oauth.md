@@ -15,6 +15,7 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
 | `auth/oauth/organization.ts`               | `shouldRedirect`, `consentReferenceId`, access token claims and the issuance checks (SEC-22, SEC-24)                                                                                                      |
 | `auth/oauth/protocol.ts`                   | discovery filtering and public cache, JWKS cache, strict userinfo, `jti` revocation, code-replay revocation, protocol audit                                                                               |
 | `auth/oauth/verifier.ts`                   | the real `AccessTokenVerifier` (SEC-01, SEC-14)                                                                                                                                                           |
+| `auth/oauth/redirect-uris.ts`              | redirect URI policy of SEC-34: https, http on loopback hosts only                                                                                                                                         |
 | `auth/oauth/clients.ts`, `signing-keys.ts` | `/api/v1/oauth-clients` and `/api/v1/oauth/signing-keys` services                                                                                                                                         |
 | `routes/oauth/index.ts`                    | spec 5.2 endpoints, administration, root discovery routes                                                                                                                                                 |
 
@@ -27,13 +28,42 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
 2. **Issuance checks in the claims extension, not `customAccessTokenClaims`.** The provider's
    `extensions[].claims.accessToken` contributor receives the authenticated client, the grant type and
    the session; `customAccessTokenClaims` receives neither. It runs at every code exchange and refresh
-   and refuses with `invalid_grant`: no live session, user not active, client without service, missing
+   and refuses with `invalid_grant`: no live session without `offline_access`, user not active, client without service, missing
    service audience or access scope, organization not a UUID, membership or grant not active. The
    SEC-13 hook journal records it as `accessTokenClaims`.
-3. **Refresh needs a live session, `offline_access` included.** Better Auth lets an `offline_access`
-   refresh token outlive its session. NTAuth refuses it (safest reading of 8.2 "refresh after
-   sign-out"): sign-out, logout, session revocation, suspension and the 7-day session expiry end every
-   token of the session. An RP has to sign the user in again after that.
+3. **Refresh tokens follow standard OIDC (owner decision, 2026-12-25; replaces "refresh needs a live
+   session").**
+   - **Without `offline_access`**, Better Auth issues no refresh token at the code exchange (spec 3.4:
+     `offline_access` is the refresh family). The access token lives with the NTAuth session:
+     sign-out, RP-initiated logout, session revocation and session expiry end it. A refresh that
+     narrows `scope` below `offline_access` gets one last refresh token, bound to the session in the
+     same way (Better Auth, OIDC Back-Channel Logout 2.7).
+   - **With `offline_access`**, the family outlives the session: sign-out, RP-initiated logout,
+     session revocation and the 7-day session expiry leave it alone.
+   - **Lifetime**: 30 days per refresh token (spec 1.3 and SEC-21, `refreshTokenExpiresIn: 2592000`),
+     counted again from each rotation (Better Auth gives each new token `now + 30 d`). An idle family
+     dies after 30 days; a family used at least once every 30 days has no absolute cap.
+   - **Rotation and replay** are unchanged: every use rotates, `refreshTokenReuseInterval: 0`, a
+     replayed token deletes the whole family of the (client, user) pair and is audited
+     `oauth.refresh.replay_detected`.
+   - **What ends an offline family**: a replay; RFC 7009 revocation of the refresh token by the RP;
+     suspension, deactivation or deletion of the account (`revokeUserAuthState`); a platform
+     administrator's `POST /api/v1/users/:userId/sessions/revoke`; a password change (the families
+     issued in the current session included, only its session-bound tokens stay) or reset; a
+     suspended or removed membership and a suspended organization (`revokeOrganizationTokens`); a
+     disabled client. The issuance checks of decision 2 still run at every refresh, so a revoked
+     service grant, a lost membership or an inactive user also refuse the next refresh
+     (`invalid_grant`) whether or not a row was revoked.
+   - **Access tokens**: `sid` names the session while it lives and is absent from a token refreshed
+     after it ended (`sid` optional in `AccessTokenClaimsSchema` and `@neotamia/elysia-auth`). The
+     verifier (SEC-14) accepts a token while its session lives, or, when it carries `offline_access`,
+     while a live unexpired refresh token of the same user, client and organization exists, still in
+     one SQL query: an offline access token survives sign-out and dies with its family at once.
+     `oauth_token_revocations.session_id` is nullable (migration
+     `20261225104631_offline_revocations`) for the `jti` of a token without `sid`.
+   - **Not available**: a user-facing revocation of a consent or of an application grant (no route in
+     spec 5, no Better Auth consent endpoint in the whitelist). Today the RP revokes through RFC 7009
+     and an administrator through the user routes above.
 4. **`requireOpenId: true`.** Every authorization is OIDC, so every access token is a JWT that goes
    through the claims checks; no opaque token can be minted without them.
 5. **D10 on the server.** With exactly one eligible organization (and no conflicting
@@ -43,9 +73,14 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
    Better Auth's admin endpoint inside `adminClientScope` (only NTAuth routes may call client and
    resource management, `clientPrivileges` refuses anything else); updates and secret rotation write
    the row directly, because Better Auth only lets the creating user change a client.
-7. **Redirect URIs: https only**, absolute, normalized (`new URL(uri).href === uri`), no fragment,
-   wildcard or credentials. `http://localhost` is not accepted: Better Auth refuses loopback hosts for
-   `web` clients anyway.
+7. **Redirect URIs: https, or http on loopback only** (owner decision, 2026-12-25; SEC-34, RFC 8252):
+   plain `http` only on the exact hosts `localhost`, `127.0.0.1` and `[::1]`, on any port, in every
+   environment. Absolute, normalized (`new URL(uri).href === uri`), no fragment, wildcard or
+   credentials, no other scheme; `http://localhost.evil.com`, `http://127.0.0.1.nip.io` or
+   `http://localhost@evil.com` are refused (`auth/oauth/redirect-uris.ts`, the same rule for
+   post-logout URIs). Better Auth refuses loopback `http` for `web` clients unless
+   `allowInsecureRedirectUri` accepts it: NTAuth passes the same `isLoopbackHttpUrl`. The authorization
+   still compares the URI byte for byte (web clients get no loopback port relaxation).
 8. **Revocation.** A valid JWT access token gets its `jti` stored in `oauth_token_revocations`
    (Better Auth answers `unsupported_token_type`). Better Auth 1.7.32 answers `400` for an unknown or
    already revoked token (its `catch` compares `error.name` with `BAD_REQUEST`); NTAuth answers `200`
@@ -81,6 +116,12 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
   a logout whose hint does not match the browser session shows Better Auth's confirmation page, which
   cannot be confirmed; no session is ended (safe).
 
+- Owner decisions of 2026-12-25 (decisions 3 and 7) go beyond the letter of the spec: P7 step 11 and
+  SEC-24 read "the logout revokes the tokens of the session", which now holds only for the
+  session-bound ones; `AccessTokenClaimsSchema` (3.4) had a required `sid`; the schema of 3.5 had
+  `oauth_token_revocations.session_id not null`; SEC-34 allowed `http://localhost` in development
+  only, it is now the three loopback hosts in every environment (RFC 8252).
+
 ## Since the merge
 
 The membership and grant checks call `getActiveMembership`, `listEligibleOrganizations` and
@@ -104,13 +145,16 @@ integration tests write real memberships and grants (`docs/v2/integration.md`).
 
 ## Tests (`apps/api/tests/integration/oauth/`)
 
-| File                 | Covers                                                                                              |
-| -------------------- | --------------------------------------------------------------------------------------------------- |
-| `flow`               | P7 end to end, D9, D10, SEC-06, SEC-22, SEC-24, userinfo, revocation, logout, audit, SEC-27, SEC-31 |
-| `protocol`           | 8.2 negatives, SEC-21 (lifetimes, PKCE, exact redirect URI, scopes, resources, hashed storage)      |
-| `discovery`          | 8.2 discovery, JWKS, SEC-17 generated whitelist, SEC-35 caching                                     |
-| `issuer`             | SEC-01 on a real listener with a foreign `Host` and scheme, static check                            |
-| `internals-contract` | SEC-13 formats, hook journal, request hash, static check                                            |
-| `verifier`           | SEC-14 one query, forged tokens, revocation; SEC-19 claim set                                       |
-| `admin`              | SEC-26 guards, SEC-34 clients, P1 seed shape, SEC-35 and P9 keys                                    |
-| `secret-rotation`    | SEC-15 Better Auth secrets                                                                          |
+| File                 | Covers                                                                                                                                                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `flow`               | P7 end to end, D9, D10, SEC-06, SEC-22, SEC-24, userinfo, revocation, logout, audit, SEC-27, SEC-31; `offline_access` after sign-out, session revocation and expiry, without `offline_access`, narrowed refresh, the events that end a family |
+| `protocol`           | 8.2 negatives, SEC-21 (lifetimes, PKCE, exact redirect URI, scopes, resources, hashed storage)                                                                                                                                                |
+| `discovery`          | 8.2 discovery, JWKS, SEC-17 generated whitelist, SEC-35 caching                                                                                                                                                                               |
+| `issuer`             | SEC-01 on a real listener with a foreign `Host` and scheme, static check                                                                                                                                                                      |
+| `internals-contract` | SEC-13 formats, hook journal, request hash, static check                                                                                                                                                                                      |
+| `verifier`           | SEC-14 one query, forged tokens, revocation, token without `sid`; SEC-19 claim set                                                                                                                                                            |
+| `admin`              | SEC-26 guards, SEC-34 clients (loopback `http` client end to end), P1 seed shape, SEC-35 and P9 keys                                                                                                                                          |
+| `secret-rotation`    | SEC-15 Better Auth secrets                                                                                                                                                                                                                    |
+
+Unit: `apps/api/tests/unit/redirect-uris.test.ts` (SEC-34 accepted and refused URIs). E2E:
+`apps/web/tests/e2e/p7.e2e.ts`, NTScout after an NTAuth sign-out with and without `offline_access`.

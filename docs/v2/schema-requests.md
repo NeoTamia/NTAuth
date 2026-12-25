@@ -7,6 +7,6 @@ publie une migration à la fois sur `rewrite/v2` (avec `down.sql`), puis les lot
 
 Une demande doit rester compatible avec la version précédente de l'application (CODING_STANDARDS).
 
-| Date | Lot | Table | Changement | Raison | Statut |
-| ---- | --- | ----- | ---------- | ------ | ------ |
-|      |     |       |            |        |        |
+| Date       | Lot                           | Table                     | Changement            | Raison                                                                                              | Statut                                      |
+| ---------- | ----------------------------- | ------------------------- | --------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| 2026-12-25 | L4 (décision du propriétaire) | `oauth_token_revocations` | `session_id` nullable | révoquer par `jti` un access token sans `sid` (refresh `offline_access` après la fin de la session) | fait : `20261225104631_offline_revocations` |

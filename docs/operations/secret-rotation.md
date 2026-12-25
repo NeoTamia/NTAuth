@@ -31,7 +31,8 @@ privée de chaque ligne `jwks` avec le premier secret et ne la rechiffre jamais 
    - une autorisation OAuth en cours échoue en `invalid_signature` pendant au plus 10 min
      (`signedQueryExpiresIn`) : l'utilisateur relance depuis NTScout ;
    - les access tokens déjà émis restent valides jusqu'à leur expiration (15 min) ;
-   - les refresh tokens restent utilisables tant que leur session existe (voir la note ci-dessous).
+   - les refresh tokens restent utilisables (stockés hachés, sans le secret) : un refresh
+     `offline_access` survit même à la fin de la session (voir la note ci-dessous).
 2. **Faire tourner la clé de signature** (section 3, rotation d'urgence) : la nouvelle ligne `jwks` est
    chiffrée avec `s2`. L'ancienne reste publiée 24 h.
 3. **Attendre la fin de la grâce de 24 h** (SEC-35), vérifier qu'aucune ligne `jwks` chiffrée en v1
@@ -40,9 +41,12 @@ privée de chaque ligne `jwks` avec le premier secret et ne la rechiffre jamais 
 version` : remettre `1:` et attendre.
 
 Note : les lignes `session` créées sous `s1` restent en base jusqu'à leur expiration (7 jours). Un
-refresh token NTScout exige une session vivante (choix de L4, décision 3 de `docs/v2/l4-oauth.md`).
-La spec (SEC-15) demande en plus de révoquer ces sessions et d'auditer `auth.secret.rotated` ; ce
-point n'est pas automatisé en V1 (voir le compte rendu d'intégration, tickets ouverts).
+refresh token sans `offline_access` vit avec sa session ; une famille `offline_access` lui survit
+(décision 3 de `docs/v2/l4-oauth.md`). La spec (SEC-15) demande en plus de révoquer ces sessions et
+d'auditer `auth.secret.rotated` ; ce point n'est pas automatisé en V1 (ticket T4, YouTrack
+NTAUTH-128). Révoquer les sessions ne coupe pas les familles offline : une rotation planifiée les
+garde ; une rotation pour compromission doit aussi les révoquer (révocation globale par un platform
+admin, `POST /api/v1/users/:userId/sessions/revoke`, en attendant l'option de T4).
 
 ## 2. `DATA_ENCRYPTION_KEYS`
 

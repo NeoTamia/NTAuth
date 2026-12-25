@@ -125,8 +125,9 @@ utilitaire de test commun le demande.
 ### Base de données
 
 - Schéma complet de la spec 3.5 dans `packages/database/src/schema/` (tables Better Auth 1.7.32 au
-  singulier, adapter `relations-v2`), migrations `20261224235824_init` et
-  `20261224235833_immutability_triggers`, chacune avec `down.sql` (rollback opérateur).
+  singulier, adapter `relations-v2`), migrations `20261224235824_init`,
+  `20261224235833_immutability_triggers` et `20261225104631_offline_revocations`, chacune avec
+  `down.sql` (rollback opérateur).
 - `recordAudit(tx, { action, outcome, actor, requestId, resourceType, ... })` dans la transaction de
   la mutation. Chaque lot déclare ses actions et la liste blanche de leurs métadonnées dans son
   fichier `packages/database/src/audit-actions/<lot>.ts` ; une clé hors liste est ignorée, une action

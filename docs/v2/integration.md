@@ -42,13 +42,43 @@ MFA_CHALLENGE_REQUIRED` (parcours normal de step-up, déjà audité par `mfa.cha
 4. **Seed E2E sur la base de dev** : `E2E_SEED_TARGET=development` vide la base seulement si elle ne
    contient que ses fixtures, et purge les seules clés `ntauth:rl:*` du Redis de dev.
 
-## 3. Choix de L4 gardés tels quels (décision du propriétaire attendue)
+## 3. Choix de L4 soumis au propriétaire
 
-| Choix                                                                             | Effet                                                                                                                                                                                                                                                                                      | Alternative                                                                    |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| Un refresh token exige une session NTAuth encore active, `offline_access` compris | déconnexion, logout OIDC, révocation de session, suspension et expiration de la session (7 j) coupent NTScout ; l'utilisateur se reconnecte. Interaction : la rotation de `BETTER_AUTH_SECRETS` déconnecte tout le monde, donc coupe aussi les refresh tokens si l'on révoque les sessions | laisser un refresh `offline_access` survivre à la session (défaut Better Auth) |
-| Redirect URIs en `https` uniquement, `http://localhost` compris                   | un RP local passe par un vrai domaine https (Nook : `ntscout.ntauth.localhost`)                                                                                                                                                                                                            | accepter `http://localhost` en développement (SEC-34 le permet)                |
-| Révocation d'un token inconnu ou déjà révoqué : `200`                             | conforme à RFC 7009 2.2 ; Better Auth 1.7.32 répondait `400`                                                                                                                                                                                                                               | garder le `400` de Better Auth                                                 |
+### 3.1 Refresh token et `offline_access` : décidé le 2026-12-25 (sémantique OIDC standard)
+
+L4 exigeait une session NTAuth vivante pour tout refresh, `offline_access` compris. Le propriétaire
+retient la sémantique standard (détail et liste des révocations : décision 3 de
+[`l4-oauth.md`](./l4-oauth.md)) :
+
+- **sans `offline_access`** : pas de refresh token à l'échange du code ; l'access token, et un refresh
+  dont le `scope` retire `offline_access`, vivent avec la session (déconnexion, logout OIDC,
+  révocation ou expiration de la session) ;
+- **avec `offline_access`** : la famille survit à la déconnexion et à la fin de la session ; 30 jours
+  par refresh token, recomptés à chaque rotation ; rotation et détection de rejeu inchangées ;
+- **fin d'une famille offline** : rejeu, révocation RFC 7009 par le RP, suspension, désactivation ou
+  suppression du compte, révocation par un platform admin, changement ou réinitialisation du mot de
+  passe, membership suspendu ou retiré, organisation suspendue, client désactivé ; les contrôles
+  d'émission (utilisateur actif, membership, organisation, grant, audience, scope) restent faits à
+  chaque refresh, donc un grant révoqué refuse aussi le refresh suivant ;
+- **access token** : `sid` facultatif (absent après un refresh offline une fois la session finie),
+  accepté tant que la session vit ou, avec `offline_access`, tant que la famille vit ;
+  `oauth_token_revocations.session_id` nullable (migration `20261225104631_offline_revocations`).
+
+Écart restant : aucune route ne permet à l'utilisateur de révoquer lui-même un consentement ou le
+grant d'une application (ni la spec 5 ni la liste blanche n'en prévoient).
+
+### 3.2 Redirect URIs : décidé le 2026-12-25 (boucle locale en `http`)
+
+`https` partout, `http` seulement sur `localhost`, `127.0.0.1` et `[::1]`, sur n'importe quel port et
+dans tous les environnements (SEC-34, RFC 8252). URI absolue et normalisée, sans fragment, joker ni
+identifiants, aucun autre schéma ; comparaison exacte à l'autorisation (décision 7 de
+[`l4-oauth.md`](./l4-oauth.md)).
+
+### 3.3 Choix encore en attente
+
+| Choix                                                 | Effet                                                        | Alternative                    |
+| ----------------------------------------------------- | ------------------------------------------------------------ | ------------------------------ |
+| Révocation d'un token inconnu ou déjà révoqué : `200` | conforme à RFC 7009 2.2 ; Better Auth 1.7.32 répondait `400` | garder le `400` de Better Auth |
 
 ## 4. Tests ajoutés et commandes
 
@@ -86,18 +116,18 @@ build de production, vérifiée par `test:e2e`), limites de débit actives. Arr�
 
 ## 5. Tickets ouverts
 
-| #   | Sujet                                                                                                                                                                                  | Lien           |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| T1  | Mesure de charge en staging (VPS cible), versionnée dans `evidence/`                                                                                                                   | SEC-16, 8.3    |
-| T2  | Matrice SEC-27 générée depuis le registre pour toutes les mutations (L1 et L2 aujourd'hui testés route par route)                                                                      | SEC-27, TM-05  |
-| T3  | Capture des logs pendant P3 (SEC-31 ne couvre que P7)                                                                                                                                  | SEC-31, TM-06  |
-| T4  | Rotation de `BETTER_AUTH_SECRETS` : révoquer les sessions et auditer `auth.secret.rotated` (dépend de la décision 3.1)                                                                 | SEC-15, TM-19  |
-| T5  | Audits `auth.sign_out`, `session.revoked`, `sessions.revoked` (hooks Better Auth)                                                                                                      | SEC-27         |
-| T6  | Exercice de restauration chronométré, timer systemd des sauvegardes et métrique `ntauth_backup_last_success_timestamp_seconds`                                                         | TM-15          |
-| T7  | SBOM et signature des images ; workflow `npm-release` de `@neotamia/elysia-auth` et `@neotamia/permissions` (L5)                                                                       | TM-12, 8.3     |
-| T8  | Demandes de contrats de L6 : date d'enrôlement MFA (`MfaStatusSchema`, `MeSchema`), `GET /groups/:groupId`, `GET /services/:serviceKey`, lecture des jobs email en échec pour `/admin` | L6             |
-| T9  | Erreur de types de `drizzle-orm` 1.0.0-rc.6 dans le bundle `.aot.ts` (amont)                                                                                                           | 6.4            |
-| T10 | PostgreSQL arrêté : la garde de session répond `401` (fermé, mais renvoie l'utilisateur vers la connexion) ; préférer `503`                                                            | SEC-28         |
-| T11 | Porter le reste de la suite navigateur de L6 (adaptateur en mémoire) sur l'API réelle, scénario par scénario                                                                           | L6             |
-| T12 | `smoke-production.sh` et `test:chaos` dans la CI (jobs manuels)                                                                                                                        | SEC-28, SEC-33 |
-| T13 | Badge « Mode administrateur : 11 min » vu juste après l'élévation (arrondi par excès du décompte côté web)                                                                             | L6             |
+| #   | Sujet                                                                                                                                                                                                                                                                                                                                                                                                      | Lien           |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| T1  | Mesure de charge en staging (VPS cible), versionnée dans `evidence/`                                                                                                                                                                                                                                                                                                                                       | SEC-16, 8.3    |
+| T2  | Matrice SEC-27 générée depuis le registre pour toutes les mutations (L1 et L2 aujourd'hui testés route par route)                                                                                                                                                                                                                                                                                          | SEC-27, TM-05  |
+| T3  | Capture des logs pendant P3 (SEC-31 ne couvre que P7)                                                                                                                                                                                                                                                                                                                                                      | SEC-31, TM-06  |
+| T4  | Rotation de `BETTER_AUTH_SECRETS` : révoquer les sessions et auditer `auth.secret.rotated`. Décision 3.1 prise : les familles `offline_access` survivent à cette révocation et à la rotation (refresh tokens hachés sans le secret) ; une rotation planifiée les garde, une rotation pour compromission doit aussi les révoquer, sur option explicite, avec leur nombre dans l'audit (YouTrack NTAUTH-128) | SEC-15, TM-19  |
+| T5  | Audits `auth.sign_out`, `session.revoked`, `sessions.revoked` (hooks Better Auth)                                                                                                                                                                                                                                                                                                                          | SEC-27         |
+| T6  | Exercice de restauration chronométré, timer systemd des sauvegardes et métrique `ntauth_backup_last_success_timestamp_seconds`                                                                                                                                                                                                                                                                             | TM-15          |
+| T7  | SBOM et signature des images ; workflow `npm-release` de `@neotamia/elysia-auth` et `@neotamia/permissions` (L5)                                                                                                                                                                                                                                                                                           | TM-12, 8.3     |
+| T8  | Demandes de contrats de L6 : date d'enrôlement MFA (`MfaStatusSchema`, `MeSchema`), `GET /groups/:groupId`, `GET /services/:serviceKey`, lecture des jobs email en échec pour `/admin`                                                                                                                                                                                                                     | L6             |
+| T9  | Erreur de types de `drizzle-orm` 1.0.0-rc.6 dans le bundle `.aot.ts` (amont)                                                                                                                                                                                                                                                                                                                               | 6.4            |
+| T10 | PostgreSQL arrêté : la garde de session répond `401` (fermé, mais renvoie l'utilisateur vers la connexion) ; préférer `503`                                                                                                                                                                                                                                                                                | SEC-28         |
+| T11 | Porter le reste de la suite navigateur de L6 (adaptateur en mémoire) sur l'API réelle, scénario par scénario                                                                                                                                                                                                                                                                                               | L6             |
+| T12 | `smoke-production.sh` et `test:chaos` dans la CI (jobs manuels)                                                                                                                                                                                                                                                                                                                                            | SEC-28, SEC-33 |
+| T13 | Badge « Mode administrateur : 11 min » vu juste après l'élévation (arrondi par excès du décompte côté web)                                                                                                                                                                                                                                                                                                 | L6             |
