@@ -33,22 +33,54 @@ privée de chaque ligne `jwks` avec le premier secret et ne la rechiffre jamais 
    - les access tokens déjà émis restent valides jusqu'à leur expiration (15 min) ;
    - les refresh tokens restent utilisables (stockés hachés, sans le secret) : un refresh
      `offline_access` survit même à la fin de la session (voir la note ci-dessous).
-2. **Faire tourner la clé de signature** (section 3) : la nouvelle ligne `jwks` est chiffrée avec
+2. **Enregistrer la rotation** (SEC-15, NTAUTH-128), juste après le redéploiement, avec le mode
+   choisi. La commande lit `BETTER_AUTH_SECRETS` pour la version active, applique les révocations
+   dans une transaction et écrit un seul audit `auth.secret.rotated` (acteur `system`, `mode`,
+   `activeVersion`, `revokedSessions`, `revokedRefreshTokens`) ; elle n'affiche aucun secret.
+
+   ```sh
+   # $compose : voir deploy/README.md ; en dev : bun run auth:secret-rotated --mode <mode>
+   $compose exec api bun cli/secret-rotated.js --mode scheduled
+   $compose exec api bun cli/secret-rotated.js --mode emergency [--revoke-offline-families]
+   ```
+
+   | Mode                                       | Sessions   | Access tokens                       | Familles `offline_access`   |
+   | ------------------------------------------ | ---------- | ----------------------------------- | --------------------------- |
+   | `scheduled` (rotation de routine)          | gardées    | valides jusqu'à expiration (15 min) | gardées                     |
+   | `emergency` (`s1` a fuité ou est suspecté) | supprimées | refusés sans `offline_access`       | gardées                     |
+   | `emergency --revoke-offline-families`      | supprimées | tous refusés                        | révoquées (`invalid_grant`) |
+   - `scheduled` : les lignes `session` restent jusqu'à leur expiration (leurs cookies, signés par
+     `s1`, sont refusés de toute façon), donc les access tokens et les refresh sans
+     `offline_access` des RP continuent jusqu'à leur terme.
+   - `emergency` supprime toutes les sessions, y compris celles ouvertes depuis le redéploiement :
+     ces utilisateurs se reconnectent une fois de plus. Les refresh tokens sans `offline_access`
+     meurent avec leur session.
+   - `--revoke-offline-families` (urgence seulement, option explicite) révoque aussi tous les
+     refresh tokens et leurs access tokens : les RP doivent refaire une autorisation. La génération
+     `user.auth_generation` des utilisateurs concernés est incrémentée d'abord (V2-04), pour qu'une
+     rotation de refresh en vol abandonne ce qu'elle émet.
+   - Relancer la commande n'a pas d'autre effet qu'un nouvel audit (et, en urgence, une nouvelle
+     déconnexion) : elle ne mémorise pas la version précédente.
+   - Vérifier :
+
+     ```sql
+     select created_at, metadata from audit_events
+     where action = 'auth.secret.rotated' order by created_at desc limit 5;
+     ```
+
+3. **Faire tourner la clé de signature** (section 3) : la nouvelle ligne `jwks` est chiffrée avec
    `s2`. Rotation planifiée (`scheduled`) : l'ancienne reste publiée 24 h. Si `s1` a fuité, la clé
    privée chiffrée avec lui est compromise : rotation d'urgence (`emergency`), qui la retire tout de
    suite.
-3. **Attendre la fin de la grâce de 24 h** (SEC-35), vérifier qu'aucune ligne `jwks` chiffrée en v1
+4. **Attendre la fin de la grâce de 24 h** (SEC-35), vérifier qu'aucune ligne `jwks` chiffrée en v1
    ne reste utile, puis **retirer `1:`** : `2:<s2>`. Si une ligne en a encore besoin, l'API refuse de
    démarrer avec `Signing key <id> cannot be decrypted with BETTER_AUTH_SECRETS; keep its secret
 version` : remettre `1:` et attendre.
 
-Note : les lignes `session` créées sous `s1` restent en base jusqu'à leur expiration (7 jours). Un
-refresh token sans `offline_access` vit avec sa session ; une famille `offline_access` lui survit
-(décision 3 de `docs/v2/l4-oauth.md`). La spec (SEC-15) demande en plus de révoquer ces sessions et
-d'auditer `auth.secret.rotated` ; ce point n'est pas automatisé en V1 (ticket T4, YouTrack
-NTAUTH-128). Révoquer les sessions ne coupe pas les familles offline : une rotation planifiée les
-garde ; une rotation pour compromission doit aussi les révoquer (révocation globale par un platform
-admin, `POST /api/v1/users/:userId/sessions/revoke`, en attendant l'option de T4).
+Note : un refresh token sans `offline_access` vit avec sa session ; une famille `offline_access` lui
+survit (décision 3 de `docs/v2/l4-oauth.md`), stockée hachée sans le secret. C'est pourquoi seule
+l'option `--revoke-offline-families` la coupe. Pour un seul utilisateur, la révocation globale par
+un platform admin (`POST /api/v1/users/:userId/sessions/revoke`) suffit.
 
 ## 2. `DATA_ENCRYPTION_KEYS`
 

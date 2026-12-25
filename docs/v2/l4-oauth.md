@@ -120,8 +120,12 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
     refresh token and stored access token of the client in the same transaction (audited
     `revokedRefreshTokens`); re-enabling it revives no family. The verifier refuses any token of a
     disabled client. The token after-hook reads `oauth_client.disabled` with `FOR SHARE` and drops
-    what it minted if a disabling committed meanwhile (`400 invalid_client`). A session-bound access
-    token is valid again after a re-enable, for what is left of its 15 minutes.
+    what it minted if a disabling committed meanwhile (`400 invalid_client`). Each disabling also sets
+    `oauth_client.tokens_valid_after` (NTAUTH-140): once the client is enabled again, the verifier
+    still refuses every access token whose `iat` is earlier (a token of the very second of the
+    disabling included, `iat` having whole seconds), like the `jti` revocation of RFC 7009 and the
+    user-level `auth_generation` of V2-04. A resource server learns it at its next
+    `effective-policies` call: at most `policyCacheTtlMs` later (5 s by default, 30 s at most).
 
 ## Deviations from the spec
 

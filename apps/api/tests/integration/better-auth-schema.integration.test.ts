@@ -17,6 +17,7 @@ const betterAuthVersion = rootManifest.workspaces.catalog["better-auth"];
 const NTAUTH_EXTENSIONS: Record<string, string[]> = {
   user: ["status", "status_changed_at", "deleted_at", "auth_generation"],
   session: ["mfa_verified_until"],
+  oauth_client: ["tokens_valid_after"],
 };
 
 const directory = join(import.meta.dir, `../../.schema-contract-${crypto.randomUUID().slice(0, 8)}`);

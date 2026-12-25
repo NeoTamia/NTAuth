@@ -33,6 +33,62 @@ export const routeAccess = (access: RouteAccess) => ({ "x-ntauth-access": access
 
 const ROLE_RANK: Record<OrganizationRole, number> = { member: 1, admin: 2, owner: 3 };
 
+// postgres.js connection failures and the SQLSTATEs of a server that cannot serve (class 08
+// connection exception, 57P01-57P03 shutdown or startup, 53300 too many connections).
+const UNAVAILABLE_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "CONNECTION_CLOSED",
+  "CONNECTION_ENDED",
+  "CONNECTION_DESTROYED",
+  "CONNECT_TIMEOUT",
+  "57P01",
+  "57P02",
+  "57P03",
+  "53300",
+]);
+
+/**
+ * Whether `error`, or an error it wraps (Better Auth and Drizzle keep the driver error as `cause`),
+ * says the database cannot be reached. Such a failure tells nothing about the session.
+ */
+function isDatabaseUnavailable(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && (UNAVAILABLE_CODES.has(code) || code.startsWith("08"))) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+function carriesCookie(request: Request, name: string): boolean {
+  const header = request.headers.get("cookie");
+  if (!header) return false;
+  return header.split(";").some(pair => pair.trimStart().startsWith(`${name}=`));
+}
+
+interface SessionRow {
+  status: string;
+  email_verified: boolean;
+  email: string;
+  name: string;
+  mfa_verified_until: Date | string | null;
+  platform_admin: boolean;
+  mfa_enrolled: boolean;
+}
+
+/** SEC-28: closed either way, but an outage is a 503 the client retries, not a sign-in prompt. */
+function unavailableOr<T>(error: unknown, fallback: () => T): T {
+  if (isDatabaseUnavailable(error)) throw new DomainError("NOT_READY");
+  return fallback();
+}
+
 export interface Guards {
   requireSession(request: Request): Promise<SessionActor>;
   /** Platform administrator; `elevated` (default true) also requires an active MFA elevation. */
@@ -49,26 +105,36 @@ export interface Guards {
 
 export function createGuards(deps: { auth: Auth; db: Database; clock: Clock }): Guards {
   const { auth, db, clock } = deps;
+  const sessionCookieName = auth.$context.then(context => context.authCookies.sessionToken.name);
 
   async function requireSession(request: Request): Promise<SessionActor> {
-    const result = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-    if (!result) throw new DomainError("AUTHENTICATION_REQUIRED");
+    const result = await auth.api
+      .getSession({ headers: request.headers })
+      .catch((error: unknown) => unavailableOr(error, () => null));
+    if (!result) {
+      // Better Auth also answers null when it cannot reach the database. A refused session cookie is
+      // rare (signed out, expired, revoked), so only then one probe tells an outage from a stale cookie.
+      if (carriesCookie(request, await sessionCookieName)) {
+        await db.execute(sql`select 1`).catch((error: unknown) => unavailableOr(error, () => undefined));
+      }
+      throw new DomainError("AUTHENTICATION_REQUIRED");
+    }
     // One query re-reads what a stale cookie could not know: user status, platform role, MFA state.
-    const rows = await db.execute<{
-      status: string;
-      email_verified: boolean;
-      email: string;
-      name: string;
-      mfa_verified_until: Date | string | null;
-      platform_admin: boolean;
-      mfa_enrolled: boolean;
-    }>(sql`
-      select u.status, u.email_verified, u.email, u.name, s.mfa_verified_until,
-        exists(select 1 from platform_role_assignments p where p.user_id = u.id and p.role = 'platform_admin') as platform_admin,
-        exists(select 1 from mfa_enrollments m where m.user_id = u.id and m.verified_at is not null) as mfa_enrolled
-      from "session" s join "user" u on u.id = s.user_id
-      where s.id = ${result.session.id} and s.expires_at > ${clock.now()}
-    `);
+    const rows = await db
+      .execute<SessionRow>(
+        sql`
+        select u.status, u.email_verified, u.email, u.name, s.mfa_verified_until,
+          exists(select 1 from platform_role_assignments p where p.user_id = u.id and p.role = 'platform_admin') as platform_admin,
+          exists(select 1 from mfa_enrollments m where m.user_id = u.id and m.verified_at is not null) as mfa_enrolled
+        from "session" s join "user" u on u.id = s.user_id
+        where s.id = ${result.session.id} and s.expires_at > ${clock.now()}
+      `
+      )
+      .catch((error: unknown) =>
+        unavailableOr(error, () => {
+          throw error;
+        })
+      );
     const row = rows[0];
     if (!row || row.status !== "active" || !row.email_verified) throw new DomainError("AUTHENTICATION_REQUIRED");
     return {

@@ -310,9 +310,10 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
               throw invalidToken();
             }
             const claims = payload as Record<string, unknown>;
-            const { sid, sub, jti, client_id: clientId, organization_id: organizationId, scope } = claims;
+            const { sid, sub, jti, client_id: clientId, organization_id: organizationId, scope, iat } = claims;
             if (
               (sid !== undefined && typeof sid !== "string") ||
+              typeof iat !== "number" ||
               typeof sub !== "string" ||
               typeof jti !== "string" ||
               typeof clientId !== "string" ||
@@ -328,6 +329,7 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
               client_id: clientId,
               organization_id: organizationId,
               scope,
+              iat,
             });
             if (!active) throw invalidToken();
           }),

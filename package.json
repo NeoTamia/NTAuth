@@ -61,6 +61,7 @@
   },
   "type": "module",
   "scripts": {
+    "auth:secret-rotated": "bun --env-file=.env apps/api/src/cli/secret-rotated.ts",
     "build": "turbo run build",
     "check": "bun run format:check && bun run lint && bun run deps:check && bun run typecheck && bun run test:unit && bun run build && bun run types:size",
     "db:bootstrap-admin": "bun --env-file=.env apps/api/src/cli/bootstrap-admin.ts",

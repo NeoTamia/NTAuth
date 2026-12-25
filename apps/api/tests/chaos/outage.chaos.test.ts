@@ -150,7 +150,7 @@ describe("SEC-28 Redis outage and docker restart", () => {
 });
 
 describe("SEC-28 PostgreSQL outage", () => {
-  test("SEC-28 PostgreSQL stopped: /ready 503, nothing is granted, and service resumes without an API restart", async () => {
+  test("SEC-28 PostgreSQL stopped: /ready 503, the session guard 503 NOT_READY, nothing is granted, and service resumes without an API restart", async () => {
     // The real verifier this time (one SQL query per call, SEC-14) and a token of the real flow.
     const real = await createOAuthRuntime();
     try {
@@ -165,9 +165,11 @@ describe("SEC-28 PostgreSQL outage", () => {
 
       docker("stop", container("postgres"));
       await until(async () => (await readyOf()) === 503);
-      // Refused, never served: the session cannot be read (401, fail closed) or the call fails (5xx).
-      const me = await browser.get("/api/v1/me");
-      expect([401, 500, 503]).toContain(me.status);
+      // Refused, never served, and not a sign-in prompt (NTAUTH-134): the session guard cannot read
+      // the session, so it answers 503 NOT_READY and the browser keeps its cookie for the retry.
+      const me = await browser.get<{ code: string }>("/api/v1/me");
+      expect(me.status).toBe(503);
+      expect(me.body.code).toBe("NOT_READY");
       expect(me.text).not.toMatch(/postgres|ECONNREFUSED|stack/i);
       const during = await policies();
       expect([401, 500, 503]).toContain(during.status);
