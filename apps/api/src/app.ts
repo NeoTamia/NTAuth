@@ -1,88 +1,125 @@
-import { cors } from "@elysia/cors";
+// Composition of the API (frozen after the socle). Order of the request hooks: server request ID
+// and security headers (SEC-06, SEC-30), OAuth CORS, CSRF (SEC-07), rate limits (SEC-09), then the
+// Better Auth whitelist (SEC-17) and the lot routes. Errors always leave through `problemOf` (SEC-18).
 import { openapi } from "@elysia/openapi";
-import { Elysia, NotFound, ParseError, ValidationError, problem, setupTypebox } from "elysia";
+import { normalizeRoute } from "@neotamia/ntauth-observability";
+import { Elysia, setupTypebox } from "elysia";
 import { version } from "../package.json";
-import { log } from "./logger";
+import { CORE_AUTH_PATHS, createAuthPathMatcher, type AuthPathRule } from "./auth/paths";
+import { checkCsrf } from "./http/csrf";
+import { problemFromError, problemOf } from "./http/problem";
+import { beginRequest, requestContext, requestIdOf } from "./http/request-context";
+import { oauthCorsHeaders, securityHeaders } from "./http/security-headers";
+import { createRoutes, type RouteDependencies } from "./routes/registry";
+import { resolveClientIp, type Cidr } from "./security/client-ip";
+import type { RateLimiter } from "./security/rate-limit";
 
 // Routes use the shared TypeBox contracts instead of Elysia's `t`, so a bundled build would drop
 // Elysia's implicit TypeBox registration and fail to compile validated routes.
 setupTypebox();
 
-export interface AppDependencies {
-  corsOrigins: (string | RegExp)[];
-  isDatabaseReady: () => Promise<boolean>;
+export interface AppDependencies extends RouteDependencies {
+  trustedOrigins: readonly string[];
+  oauthCorsOrigins: readonly string[];
+  trustedProxies: readonly Cidr[];
+  rateLimiter: RateLimiter;
+  /** Extra Better Auth paths from the OAuth extension (lot L4). */
+  authPaths: readonly AuthPathRule[];
+  openApiEnabled: boolean;
+  readiness: () => Promise<{ database: boolean; redis: boolean }>;
+  /** TCP peer of a request; injected by tests, which call `app.handle` without a server. */
+  peerAddress?: (request: Request) => string | undefined;
 }
 
-// Scalar reference at /openapi and the OpenAPI 3.1 document at /openapi/json, built from the route schemas.
-const docs = openapi({ documentation: { info: { title: "NTAuth API", version } } });
+export function createApp(deps: AppDependencies) {
+  const trustedOrigins = new Set(deps.trustedOrigins);
+  const corsOrigins = new Set(deps.oauthCorsOrigins);
+  const isAuthPathAllowed = createAuthPathMatcher([...CORE_AUTH_PATHS, ...deps.authPaths]);
+  const docs = deps.openApiEnabled
+    ? openapi({ documentation: { info: { title: "NTAuth API", version } } })
+    : new Elysia({ name: "ntauth.openapi.disabled" });
 
-export function createApp(dependencies: AppDependencies) {
-  const requests = new WeakMap<Request, { requestId: string; startedAt: number }>();
-  // RFC 9457 problem document (application/problem+json). `type` is the kebab-case slug of `code`.
-  const problemOf = <const Status extends number, const Code extends string, const Extension extends object = {}>(
-    request: Request,
-    status: Status,
-    { code, title }: { code: Code; title: string },
-    extension?: Extension
-  ) =>
-    problem(status, {
-      ...extension,
-      type: code.toLowerCase().replaceAll("_", "-"),
-      code,
-      title,
-      requestId: requests.get(request)?.requestId,
-    });
+  return (
+    new Elysia({ name: "ntauth.api" })
+      .onRequest(async ({ request, set, server }) => {
+        const pathname = new URL(request.url).pathname;
+        const peer = deps.peerAddress?.(request) ?? server?.requestIP(request)?.address;
+        const ip = resolveClientIp(peer, request.headers.get("x-forwarded-for"), deps.trustedProxies);
+        const { requestId } = beginRequest(request, ip);
+        set.headers["x-request-id"] = requestId;
+        Object.assign(set.headers, securityHeaders(pathname));
 
-  return new Elysia()
-    .onRequest(({ request, set }) => {
-      const requestId = crypto.randomUUID();
-      requests.set(request, { requestId, startedAt: performance.now() });
-      set.headers["x-request-id"] = requestId;
-    })
-    .onError(({ error, request }) => {
-      // Response validation failures (status 500) are server bugs and fall through to the generic error.
-      if (error instanceof ValidationError && error.status === 422) {
-        // Keep where validation failed; Elysia's other diagnostics echo the request and stay out.
-        const { payload } = error;
-        const location = "property" in payload ? { on: payload.on, property: payload.property } : {};
-        return problemOf(request, 422, { code: "VALIDATION_ERROR", title: "Invalid request" }, location);
-      }
-      if (error instanceof ParseError)
-        return problemOf(request, 400, { code: "PARSE_ERROR", title: "Invalid request body" });
-      if (error instanceof NotFound) return problemOf(request, 404, { code: "NOT_FOUND", title: "Route not found" });
-      log("error", "request.failed", {
-        requestId: requests.get(request)?.requestId,
-        errorType: error instanceof Error ? error.name : "UnknownError",
-      });
-      return problemOf(request, 500, { code: "INTERNAL_ERROR", title: "Internal server error" });
-    })
-    .onAfterResponse(({ request, responseValue, route, set }) => {
-      const context = requests.get(request);
-      log("info", "request.completed", {
-        requestId: context?.requestId,
-        method: request.method,
-        route: route ?? "unmatched",
-        status:
-          responseValue instanceof Response ? responseValue.status : typeof set.status === "number" ? set.status : 200,
-        durationMs: Math.round(performance.now() - (context?.startedAt ?? performance.now())),
-      });
-    })
-    .use(
-      cors({
-        origin: dependencies.corsOrigins,
-        exposeHeaders: ["x-request-id"],
-        // @elysia/cors 2 no longer allows credentials by default; keep the 1.x response headers.
-        credentials: true,
+        const cors = oauthCorsHeaders(pathname, request.headers.get("origin"), corsOrigins);
+        if (cors) Object.assign(set.headers, cors);
+        if (request.method === "OPTIONS" && cors) return new Response(null, { status: 204 });
+
+        const csrf = checkCsrf(request, pathname, trustedOrigins);
+        if (csrf !== "allowed") return problemOf(requestId, csrf);
+
+        const rejection = await deps.rateLimiter.check({ request, pathname, ip });
+        if (rejection) {
+          set.headers["retry-after"] = String(rejection.retryAfterSeconds);
+          deps.metrics.increment("ntauth_rate_limit_rejections_total", "Requests rejected by rate limits", {
+            rule: rejection.ruleId,
+          });
+          return problemOf(requestId, "RATE_LIMITED", { retryAfterSeconds: rejection.retryAfterSeconds });
+        }
       })
-    )
-    .use(docs)
-    .get("/health", () => ({ status: "ok" as const }))
-    .get("/ready", async ({ request }) => {
-      const ready = await dependencies.isDatabaseReady();
-      return ready
-        ? { status: "ready" as const }
-        : problemOf(request, 503, { code: "NOT_READY", title: "Database unavailable" });
-    });
+      .onError(({ error, request }) => {
+        const requestId = requestIdOf(request);
+        const mapped = problemFromError(requestId, error);
+        if (mapped) return mapped;
+        deps.logger.error("request.failed", {
+          requestId,
+          errorType: error instanceof Error ? error.name : "UnknownError",
+        });
+        return problemOf(requestId, "INTERNAL_ERROR");
+      })
+      .onAfterResponse(({ request, responseValue, set }) => {
+        const context = requestContext(request);
+        const status =
+          responseValue instanceof Response ? responseValue.status : typeof set.status === "number" ? set.status : 200;
+        const route = normalizeRoute(new URL(request.url).pathname);
+        const durationSeconds = (performance.now() - (context?.startedAt ?? performance.now())) / 1000;
+        deps.metrics.increment("ntauth_http_requests_total", "Completed API requests", {
+          method: request.method,
+          route,
+          status_class: `${Math.floor(status / 100)}xx`,
+        });
+        deps.metrics.observe("ntauth_http_request_duration_seconds", "API request latency", durationSeconds, {
+          method: request.method,
+          route,
+        });
+        deps.logger.info("request.completed", {
+          requestId: context?.requestId,
+          method: request.method,
+          route,
+          status,
+          durationMs: Math.round(durationSeconds * 1000),
+        });
+      })
+      .use(docs)
+      .get("/health", () => ({ status: "ok" as const }))
+      .get("/ready", async ({ request }) => {
+        const state = await deps.readiness();
+        return state.database && state.redis
+          ? { status: "ready" as const }
+          : problemOf(requestIdOf(request), "NOT_READY", {
+              detail: !state.database ? "PostgreSQL unavailable" : "Redis unavailable",
+            });
+      })
+      // Refused by the reverse proxy: internal network only (spec 1.5, SEC-33).
+      .get(
+        "/metrics",
+        () => new Response(deps.metrics.render(), { headers: { "content-type": "text/plain; version=0.0.4" } })
+      )
+      .all("/api/auth/*", ({ request }) => {
+        const path = new URL(request.url).pathname.slice("/api/auth".length);
+        if (!isAuthPathAllowed(request.method, path)) return problemOf(requestIdOf(request), "NOT_FOUND");
+        return deps.auth.handler(request);
+      })
+      .use(createRoutes(deps))
+  );
 }
 
 // The web app and other clients import this type through the declarations `bun run build` writes.

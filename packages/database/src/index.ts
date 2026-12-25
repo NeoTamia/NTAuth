@@ -8,3 +8,4 @@ export * from "./migrations";
 export * from "./outbox";
 export * from "./schema";
 export * from "./transaction";
+export * as schema from "./schema";

@@ -63,6 +63,7 @@
   "scripts": {
     "build": "turbo run build",
     "check": "bun run format:check && bun run lint && bun run deps:check && bun run typecheck && bun run test:unit && bun run build",
+    "db:bootstrap-admin": "bun --env-file=.env apps/api/src/cli/bootstrap-admin.ts",
     "db:generate": "bun --filter @neotamia/ntauth-database db:generate",
     "db:migrate": "bun --env-file=.env packages/database/src/migrate.ts",
     "deps:check": "bun tooling/check-duplicates.ts",

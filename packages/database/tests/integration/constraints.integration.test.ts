@@ -286,7 +286,7 @@ describe("SEC-15 stored key versions", () => {
     });
     expect(await listStoredKeyVersions(db)).toEqual([1]);
     await assertKeyringCoversDatabase(db, [1]);
-    expect(assertKeyringCoversDatabase(db, [2])).rejects.toThrow("lacks version(s) v1");
+    await expect(assertKeyringCoversDatabase(db, [2])).rejects.toThrow("lacks version(s) v1");
   });
 });
 

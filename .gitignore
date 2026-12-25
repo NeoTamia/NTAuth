@@ -22,3 +22,4 @@ nook.local.toml
 
 deploy/secrets/
 deploy/production.env
+/apps/api/.schema-contract*/
