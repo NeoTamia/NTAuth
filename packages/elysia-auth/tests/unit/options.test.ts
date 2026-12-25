@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { NTAuthConfigurationError, createNTAuthVerifier, type NTAuthOptions } from "@/index";
 import { resolveOptions } from "@/options";
 
@@ -53,5 +53,28 @@ describe("options", () => {
     for (const baseUrl of ["http://localhost:3000", "http://127.0.0.1:58180", "http://web.ntauth.localhost"]) {
       expect(() => resolveOptions({ ...base, baseUrl })).not.toThrow();
     }
+  });
+});
+
+describe("NTAUTH-141 environment option", () => {
+  const nodeEnv = process.env.NODE_ENV;
+  afterEach(() => {
+    process.env.NODE_ENV = nodeEnv;
+  });
+
+  test("production refuses to start without environment, since a Deny on it would always apply", () => {
+    process.env.NODE_ENV = "production";
+    expect(() => createNTAuthVerifier(base)).toThrow(/environment is required in production/);
+    expect(resolveOptions({ ...base, environment: "production" }).environment).toBe("production");
+  });
+
+  test("outside production the option stays optional", () => {
+    process.env.NODE_ENV = "development";
+    expect(resolveOptions(base).environment).toBeUndefined();
+  });
+
+  test("an empty or padded environment is refused", () => {
+    expect(() => resolveOptions({ ...base, environment: "" })).toThrow(NTAuthConfigurationError);
+    expect(() => resolveOptions({ ...base, environment: " staging" })).toThrow(NTAuthConfigurationError);
   });
 });

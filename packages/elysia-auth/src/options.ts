@@ -16,7 +16,11 @@ export interface NTAuthOptions {
   audience: string;
   /** IAM service key, e.g. "ntscout"; must equal the `service` claim. */
   service: string;
-  /** Value of the `service.environment` condition variable. */
+  /**
+   * Value of the `service.environment` condition variable. Required when `NODE_ENV` is
+   * `production`: without it, a `Deny` conditioned on `service.environment` always applies and an
+   * `Allow` conditioned on it never does (fail-closed evaluation, V2-17).
+   */
   environment?: string;
   /** Every scope listed here must be granted to the token. */
   requiredScopes?: readonly string[];
@@ -105,6 +109,22 @@ function nonEmptyString(name: string, value: unknown, maximum: number): string {
   return value;
 }
 
+/**
+ * The effective policies are per user and only reach the plugin with a request, so the plugin cannot
+ * tell at startup whether the service's policies use `service.environment`. In production it
+ * therefore requires the option (NTAUTH-141); elsewhere the policy loader warns when it sees such a
+ * condition without it.
+ */
+function environmentOption(value: unknown): string | undefined {
+  if (value !== undefined) return nonEmptyString("environment", value, 128);
+  if (process.env.NODE_ENV === "production") {
+    throw new NTAuthConfigurationError(
+      "environment is required in production: without it, a Deny conditioned on service.environment always applies"
+    );
+  }
+  return undefined;
+}
+
 /** Validates the options once, at construction, so a misconfigured service fails at startup. */
 export function resolveOptions(options: NTAuthOptions): ResolvedNTAuthOptions {
   if (typeof options !== "object" || options === null) throw new NTAuthConfigurationError("options are required");
@@ -136,8 +156,7 @@ export function resolveOptions(options: NTAuthOptions): ResolvedNTAuthOptions {
     ),
     audience: nonEmptyString("audience", options.audience, 2048),
     service,
-    environment:
-      options.environment === undefined ? undefined : nonEmptyString("environment", options.environment, 128),
+    environment: environmentOption(options.environment),
     requiredScopes: Object.freeze([...new Set(requiredScopes)]),
     policyCacheTtlMs: boundedInteger(
       "policyCacheTtlMs",

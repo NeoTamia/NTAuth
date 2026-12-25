@@ -1,4 +1,9 @@
-import { evaluatePolicy, type PolicyConditionContext, type PolicyDecision } from "@neotamia/permissions";
+import {
+  evaluatePolicy,
+  type PolicyConditionContext,
+  type PolicyDecision,
+  type PolicyStatement,
+} from "@neotamia/permissions";
 import { createLocalJWKSet, createRemoteJWKSet, customFetch, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { assertScopes, parseAccessTokenClaims } from "./claims";
 import { NTAuthError } from "./errors";
@@ -49,6 +54,15 @@ function createKeyResolver(options: ResolvedNTAuthOptions): JWTVerifyGetKey {
   };
 }
 
+/** Statements (by `sid`, or position) with a condition on `service.environment`. */
+function statementsUsingEnvironment(statements: readonly PolicyStatement[]): string[] {
+  return statements.flatMap((statement, index) =>
+    Object.values(statement.conditions ?? {}).some(entries => Object.hasOwn(entries ?? {}, "service.environment"))
+      ? [statement.sid ?? `#${index}`]
+      : []
+  );
+}
+
 /**
  * Verifier of NTAuth access tokens (spec 2.7). `baseUrl` only builds URLs; `iss` is compared with
  * `issuer`, which defaults to `${baseUrl}/api/auth` (the issuer Better Auth puts in tokens).
@@ -57,6 +71,20 @@ export function createNTAuthVerifier(input: NTAuthOptions): NTAuthVerifier {
   const options = resolveOptions(input);
   const getKey = createKeyResolver(options);
   const policies = createPolicyLoader(options);
+  // Outside production `environment` may be absent (see `resolveOptions`): say so, once, as soon as
+  // a policy depends on it, since every such condition is then undecidable (V2-17, NTAUTH-141).
+  let environmentWarned = options.environment !== undefined;
+  function warnMissingEnvironment(statements: readonly PolicyStatement[]) {
+    if (environmentWarned) return;
+    const sids = statementsUsingEnvironment(statements);
+    if (sids.length === 0) return;
+    environmentWarned = true;
+    console.warn(
+      `[@neotamia/elysia-auth] service "${options.service}": policy statements ${sids.join(", ")} use ` +
+        "service.environment but the environment option is not set, so a Deny conditioned on it always " +
+        "applies and an Allow conditioned on it never does. Set the environment option (required in production)."
+    );
+  }
 
   async function verify(token: string): Promise<{ claims: NTAuthAccessTokenClaims; scopes: string[] }> {
     let payload: Record<string, unknown>;
@@ -89,6 +117,7 @@ export function createNTAuthVerifier(input: NTAuthOptions): NTAuthVerifier {
       const { claims, scopes } = await verify(token);
       assertScopes(scopes, options.requiredScopes);
       const effective = await policies.load(token, claims);
+      warnMissingEnvironment(effective.statements);
       const conditionContext: PolicyConditionContext = {
         user: { ...effective.conditionContext.user },
         organization: { ...effective.conditionContext.organization },

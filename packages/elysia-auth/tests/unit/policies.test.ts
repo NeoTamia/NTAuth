@@ -1,5 +1,5 @@
 // oxlint-disable eslint/no-await-in-loop -- requests run one after another on purpose: cache and refusal order is what these tests check.
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { NTAuthError, POLICY_CACHE_MAX_ENTRIES, createNTAuthVerifier, type NTAuthVerifier } from "@/index";
 import { LruCache } from "@/lru";
 import {
@@ -309,6 +309,44 @@ describe("policy evaluation", () => {
     expect((await verifier.authenticate(bearer(token))).can("ntscout:report:export", "ntscout:report:42").allowed).toBe(
       false
     );
+  });
+
+  test("NTAUTH-141: warns once, naming the statements, when policies use service.environment without the option", async () => {
+    fake.subject(SUBJECT, ORGANIZATION_ID).statements = [
+      READ_REPORTS,
+      {
+        sid: "NoExportOutsideProduction",
+        effect: "Deny",
+        actions: ["ntscout:report:export"],
+        resources: ["ntscout:report:*"],
+        conditions: { StringNotEquals: { "service.environment": "production" } },
+      },
+    ];
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const token = await fake.signAccessToken();
+      const auth = await verifier.authenticate(bearer(token));
+      // V2-17: the undecidable Deny applies.
+      expect(auth.can("ntscout:report:export", "ntscout:report:42").reason).toBe("explicit_deny");
+      await createNTAuthVerifier(verifierOptions(fake, { policyCacheTtlMs: 0 })).authenticate(bearer(token));
+      expect(warn).toHaveBeenCalledTimes(2);
+      await verifier.authenticate(bearer(token));
+      await verifier.authenticate(bearer(await fake.signAccessToken()));
+      expect(warn).toHaveBeenCalledTimes(2);
+      const message = String(warn.mock.calls[0]?.[0]);
+      expect(message).toContain('service "ntscout"');
+      expect(message).toContain("NoExportOutsideProduction");
+      expect(message).not.toContain("ReadReports");
+      expect(message).toContain("environment option is not set");
+
+      warn.mockClear();
+      await createNTAuthVerifier(verifierOptions(fake, { environment: "production" })).authenticate(bearer(token));
+      fake.subject(SUBJECT, ORGANIZATION_ID).statements = [READ_REPORTS];
+      await createNTAuthVerifier(verifierOptions(fake)).authenticate(bearer(token));
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("cached policies are frozen: a handler cannot change what the next request sees", async () => {
