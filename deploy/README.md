@@ -5,7 +5,8 @@
 `docker/Dockerfile` construit trois cibles depuis la racine du dépôt : `api` (avec les commandes
 opérateur `cli/bootstrap-admin.js`, `cli/seed-ntscout.js`, `cli/reset-mfa.js` et les migrations),
 `worker` et `web`. Toutes tournent avec l'utilisateur non privilégié `bun`, sur un système de fichiers
-en lecture seule. Le workflow OCI publie les images ; le déploiement les référence par digest.
+en lecture seule. Le workflow OCI publie les images, signées par cosign avec leur SBOM attesté ; le
+déploiement les référence par digest, vérifié avant usage (`docs/operations/releases.md`).
 
 `docker/Dockerfile.dev` construit l'image de développement de `compose.yaml` (code monté en volume).
 

@@ -49,8 +49,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Keyless signing (cosign) and the SBOM attestation.
       id-token: write
-    name: Build, scan and publish ${{ matrix.target }}
+    name: Build, scan, publish and sign ${{ matrix.target }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -125,5 +126,35 @@ jobs:
           sbom: true
           tags: ${{ steps.tags.outputs.value }}
           target: ${{ matrix.target }}
+      # TM-12: keyless signature through the job's GitHub OIDC identity (Sigstore Fulcio and Rekor, no
+      # key to keep). The SPDX SBOM BuildKit attached (`sbom: true`) is also attested, so that
+      # `cosign verify-attestation` checks it came from this workflow. Verified before the job ends.
+      - name: Install cosign
+        if: github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign the image and attest its SBOM
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.publish.outputs.digest }}
+          IDENTITY: ^${{ github.server_url }}/${{ github.repository }}/\.github/workflows/oci\.yaml@${{ github.ref }}$
+          ISSUER: https://token.actions.githubusercontent.com
+        shell: bash
+        run: |
+          docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM }}' \
+            | jq -e 'if has("SPDX") then .SPDX else .["linux/amd64"].SPDX end' > sbom.spdx.json
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
+          cosign verify --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE" > /dev/null
+          cosign verify-attestation --type spdxjson --certificate-identity-regexp "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" "$IMAGE" > /dev/null
+      - name: Keep the SBOM with the run
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.target }}-${{ github.sha }}
+          path: sbom.spdx.json
+          retention-days: 90
       - if: github.event_name != 'pull_request'
-        run: echo '${{ matrix.target }}=${{ steps.publish.outputs.digest }}' >> "$GITHUB_STEP_SUMMARY"
+        run: echo '${{ matrix.target }}=${{ steps.publish.outputs.digest }} (signed, SBOM attested)' >> "$GITHUB_STEP_SUMMARY"
