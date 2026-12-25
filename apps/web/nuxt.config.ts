@@ -1,22 +1,27 @@
 import tailwindcss from "@tailwindcss/vite";
 
+// Frozen by the socle except `routeRules` (lot L6, reviewed by the integrator).
 export default defineNuxtConfig({
   compatibilityDate: "2026-08-23",
   css: ["~/assets/css/main.css"],
   devtools: { enabled: false },
   nitro: { preset: "bun" },
+  app: { head: { htmlAttrs: { lang: "fr" }, title: "NTAuth" } },
   runtimeConfig: {
-    apiBaseUrl: process.env.NUXT_API_BASE_URL ?? "http://localhost:8080",
+    // Internal API URL for server-side rendering and the /api and /.well-known proxy.
+    apiBaseUrl: process.env.NUXT_API_BASE_URL ?? "http://127.0.0.1:58080",
     public: {
-      apiBaseUrl: process.env.NUXT_PUBLIC_API_BASE_URL ?? "http://localhost:8080",
+      // Public origin, the issuer's origin (AUTH_BASE_URL without /api/auth).
+      origin: process.env.NUXT_PUBLIC_ORIGIN ?? "http://localhost:3000",
     },
   },
   routeRules: {
     "/**": {
       headers: {
         "Cross-Origin-Opener-Policy": "same-origin",
-        "Permissions-Policy": "camera=(), geolocation=(), microphone=()",
-        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), geolocation=(), microphone=(), payment=()",
+        // Several pages carry a token in the URL fragment: never send a referrer (SEC-30).
+        "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
       },

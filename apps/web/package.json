@@ -15,6 +15,7 @@
     "@lucide/vue": "catalog:",
     "@neotamia/ntauth-api-client": "workspace:*",
     "@neotamia/ntauth-contracts": "workspace:*",
+    "@neotamia/permissions": "workspace:*",
     "class-variance-authority": "catalog:",
     "clsx": "catalog:",
     "nuxt": "catalog:",
@@ -25,7 +26,6 @@
   },
   "devDependencies": {
     "@neotamia/ntauth-config": "workspace:*",
-    "@neotamia/ntauth-database": "workspace:*",
     "@neotamia/nook-run": "catalog:",
     "@nuxt/test-utils": "catalog:",
     "@playwright/test": "catalog:",

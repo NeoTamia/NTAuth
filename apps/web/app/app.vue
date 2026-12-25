@@ -1,4 +1,14 @@
+<script setup lang="ts">
+  // Marks the end of hydration: browser tests wait for it before typing into forms.
+  onMounted(() => {
+    document.documentElement.dataset.hydrated = "true";
+  });
+</script>
+
 <template>
   <NuxtRouteAnnouncer />
-  <NuxtPage />
+  <NuxtLayout>
+    <NuxtPage />
+  </NuxtLayout>
+  <StepUpDialog />
 </template>

@@ -8,9 +8,10 @@ export type ApiClient = ReturnType<typeof treaty<App>>;
 // so consumers need no path alias into the API sources. Eden lives here rather than in each app: an
 // app that also declares the Vue compiler's TypeScript 6 would install a second Elysia whose types
 // no longer match the API's.
-export function createApiClient(baseURL: string): ApiClient {
+export function createApiClient(baseURL: string, options: { headers?: Record<string, string> } = {}): ApiClient {
   // Eden turns ISO 8601 strings back into Date objects, as the contracts' DateTimeSchema declares them.
-  return treaty<App>(baseURL);
+  // Same-origin credentials: the session cookie is sent, never to another origin.
+  return treaty<App>(baseURL, { headers: options.headers ?? {}, fetch: { credentials: "same-origin" } });
 }
 
 // Returns the success body, or throws the EdenFetchError that carries the status and problem document.

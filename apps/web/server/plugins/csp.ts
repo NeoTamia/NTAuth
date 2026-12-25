@@ -1,5 +1,5 @@
-// Content-Security-Policy with a fresh nonce per rendered page. Nuxt inlines its runtime config and
-// import map, whose content changes with the environment, so a build-time hash cannot allow them.
+// Content-Security-Policy with a fresh nonce per rendered page (SEC-30): no unsafe-inline scripts,
+// no unsafe-eval, no framing. The browser only talks to its own origin (the API is proxied).
 // Production only: the Vite dev server injects its own client and HMR socket.
 export default defineNitroPlugin(nitroApp => {
   if (import.meta.dev) return;
@@ -12,7 +12,6 @@ export default defineNitroPlugin(nitroApp => {
     html.body = html.body.map(withNonce);
     html.bodyAppend = html.bodyAppend.map(withNonce);
 
-    const api = new URL(useRuntimeConfig(event).public.apiBaseUrl).origin;
     setResponseHeader(
       event,
       "Content-Security-Policy",
@@ -22,7 +21,7 @@ export default defineNitroPlugin(nitroApp => {
         // Vue style bindings and Nuxt's inlined component styles.
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data:",
-        `connect-src 'self' ${api}`,
+        "connect-src 'self'",
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",
