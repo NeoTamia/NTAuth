@@ -14,7 +14,7 @@ import { systemClock, type Clock } from "./http/request-context";
 import { createIamInvalidation } from "./iam/cache";
 import { createRedis, isRedisReady, keepRedisConnected } from "./redis";
 import {
-  RATE_LIMIT_RULES,
+  createRateLimitRules,
   createFallbackRateLimitStore,
   createMemoryRateLimitStore,
   createRateLimiter,
@@ -95,7 +95,7 @@ export function createRuntime(env: ApiEnv, overrides: RuntimeOverrides = {}): Ru
     trustedProxies: env.trustedProxies,
     rateLimiter: createRateLimiter({
       store,
-      rules: overrides.rateLimitRules ?? RATE_LIMIT_RULES,
+      rules: overrides.rateLimitRules ?? createRateLimitRules({ secureCookies: env.nodeEnv === "production" }),
       enabled: env.rateLimit.enabled,
       overrides: env.rateLimit.overrides,
     }),
