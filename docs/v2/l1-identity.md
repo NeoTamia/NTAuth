@@ -111,6 +111,12 @@ NTScout, appelé depuis une seule IP (BFF) pour tous ses utilisateurs.
   est la règle `auth_sign_in_lockout` (20 essais en 15 min par email et IP).
 - Elysia normalise les corps (`additionalProperties: false` retire les membres inconnus au lieu de
   répondre `422`) : un `PATCH /me` avec `email` ignore ce champ.
+- `rewrite/v2` d47a238 (api-client) ne convertit en `Date` que les clés finissant par `At`. Or
+  `MeSchema.mfa`, `MfaStatusSchema` et `MfaElevationSchema` déclarent `elevatedUntil` et
+  `lockedUntil` en `DateTimeSchema` (noms de la spec 3.2) : après le merge, le web les recevra en
+  chaîne alors que leur type dit `Date`. L1 ne les renomme pas (changement cassant pour L6, écart à
+  la spec) ; correction proposée dans l'api-client : accepter aussi le suffixe `Until` dans
+  `reviveTimestamps`. Ce sont les seuls champs de réponse concernés.
 - SEC-26 : `platform-routes.integration.test.ts` génère la table depuis `app.routes` (détail
   `x-ntauth-access: "PA"`). Une route PA avec corps doit avoir une entrée dans `FIXTURES` de ce
   fichier : sans elle, le test échoue (`422` au lieu de `428`). À compléter à la fusion avec les
