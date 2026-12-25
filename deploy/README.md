@@ -140,6 +140,11 @@ changent le projet et les ports.
 (`deploy/smoke/compose.alerting.yaml`), simule deux pannes et attend chaque notification, déclenchée
 puis résolue (`docs/operations/alerts.md#notifications`), en 15 min environ.
 
+`deploy/smoke/compose.load.yaml` prépare une stack au test de charge `tooling/load/run.ts --target`
+(base `ntauth_loadtest` et Redis publiés sur `127.0.0.1`, plafonds par IP relevés) : jamais sur la
+stack de production, voir
+[`2026-12-25-load-local-stack.md`](../docs/operations/evidence/2026-12-25-load-local-stack.md).
+
 ## Exploitation
 
 Voir [`docs/operations/`](../docs/operations/README.md) : rotation des secrets, sauvegardes,
