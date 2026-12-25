@@ -12,9 +12,11 @@ const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[
 
 // Eden's own parseDate turns every string that looks like a date into a Date, free text included (an
 // organization named "2026-12-25" would arrive as a Date). Only DateTimeSchema fields, which are all
-// named `...At` (createdAt, expiresAt), are revived.
+// named `...At` (createdAt, expiresAt) or `...Until` (elevatedUntil, lockedUntil), are revived.
 function reviveTimestamps(key: string, value: unknown) {
-  return typeof value === "string" && key.endsWith("At") && ISO_DATE_TIME.test(value) ? new Date(value) : value;
+  return typeof value === "string" && (key.endsWith("At") || key.endsWith("Until")) && ISO_DATE_TIME.test(value)
+    ? new Date(value)
+    : value;
 }
 
 export function createApiClient(baseURL: string, options: { headers?: Record<string, string> } = {}): ApiClient {
