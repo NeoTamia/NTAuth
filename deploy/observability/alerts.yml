@@ -1,0 +1,89 @@
+# Alert rules on the metrics NTAuth v2 actually exports (apps/api, apps/worker). Each alert names
+# its runbook section in docs/operations/alerts.md.
+groups:
+  - name: ntauth
+    rules:
+      - alert: NTAuthApiDown
+        expr: up{job="ntauth-api"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: The NTAuth API does not answer its metrics endpoint
+          runbook: docs/operations/alerts.md#api-indisponible
+      - alert: NTAuthWorkerDown
+        expr: up{job="ntauth-worker"} == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: The NTAuth worker does not answer (emails and purges stopped)
+          runbook: docs/operations/alerts.md#worker-indisponible
+      - alert: NTAuthApiErrors
+        expr: >
+          sum(rate(ntauth_http_requests_total{status_class="5xx"}[5m]))
+          / clamp_min(sum(rate(ntauth_http_requests_total[5m])), 0.001) > 0.01
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: More than 1 percent of API requests fail with a 5xx
+          runbook: docs/operations/alerts.md#erreurs-api
+      - alert: NTAuthEffectivePoliciesSlow
+        # SEC-14 and SEC-16: the NTScout hot path; the load test threshold on a cache miss is 150 ms.
+        expr: >
+          histogram_quantile(0.95, sum by (le) (rate(ntauth_http_request_duration_seconds_bucket{route="/api/v1/iam/effective-policies"}[10m]))) > 0.15
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: effective-policies p95 above 150 ms
+          runbook: docs/operations/alerts.md#latence
+      - alert: NTAuthTokenSlow
+        expr: >
+          histogram_quantile(0.95, sum by (le) (rate(ntauth_http_request_duration_seconds_bucket{route="/api/auth/oauth2/token"}[10m]))) > 0.3
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: token endpoint p95 above 300 ms
+          runbook: docs/operations/alerts.md#latence
+      - alert: NTAuthRateLimitDegraded
+        # SEC-28: Redis unreachable, limits run on per-process memory.
+        expr: max(ntauth_rate_limit_degraded) == 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: Rate limits fell back to the in-memory store (Redis unreachable)
+          runbook: docs/operations/alerts.md#redis
+      - alert: NTAuthIamCacheDegraded
+        expr: max(ntauth_iam_cache_degraded) == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Effective policies bypass Redis and read PostgreSQL
+          runbook: docs/operations/alerts.md#redis
+      - alert: NTAuthRateLimitSpike
+        expr: sum by (rule) (rate(ntauth_rate_limit_rejections_total[5m])) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Sustained 429s on rule {{ $labels.rule }} (brute force or a misconfigured client)"
+          runbook: docs/operations/alerts.md#limites
+      - alert: NTAuthEmailFailed
+        expr: increase(ntauth_worker_jobs_total{outcome="failed"}[15m]) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: An email job exhausted its attempts (invitation or reset not delivered)
+          runbook: docs/operations/alerts.md#emails
+      - alert: NTAuthEmailRetrying
+        expr: increase(ntauth_worker_jobs_total{outcome="retry"}[15m]) > 10
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: Email jobs keep retrying (SMTP down or refusing)
+          runbook: docs/operations/alerts.md#emails
+      - alert: NTAuthBackupMissing
+        # Exported by the node exporter textfile collector from the backup manifest (backups.md).
+        expr: time() - max(ntauth_backup_last_success_timestamp_seconds) > 26 * 3600
+        for: 30m
+        labels: { severity: critical }
+        annotations:
+          summary: No successful database backup for more than 26 hours
+          runbook: docs/operations/alerts.md#sauvegardes
