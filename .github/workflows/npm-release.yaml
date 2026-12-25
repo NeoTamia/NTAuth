@@ -4,9 +4,11 @@ name: npm release
 # and the same tarball to GitHub Packages (spec 8.3, NTAUTH-101, NTAUTH-131). Release Please tags each
 # package on its own (permissions-v1.2.0, elysia-auth-v1.0.3); app tags publish images (oci.yaml).
 # A manual run is a dry run: every package is packed and checked, nothing is published.
+# Publication is paused (owner decision, 2026-12-25): the tag trigger comes back with
+#   push:
+#     tags: ["permissions-v*", "elysia-auth-v*"]
+# once the npm trusted publishers and the npm-release environment exist (docs/operations/releases.md).
 on:
-  push:
-    tags: ["permissions-v*", "elysia-auth-v*"]
   workflow_dispatch:
 
 permissions:

@@ -44,8 +44,8 @@ Condition de sortie de `rewrite/v2` : tous les tickets ci-dessus livrés sauf NT
    `web-v0.1.0`, `worker-v0.1.0`, `elysia-auth-v0.1.0`, `permissions-v0.1.0`, ce que le
    propriétaire a retenu (décision 5.1).
 3. Fusion de la release **(propriétaire)** : les tags `api-v*`, `web-v*`, `worker-v*` déclenchent
-   `oci.yaml` (build, scan Trivy, SBOM, publication GHCR) ; les tags des packages déclenchent la
-   publication npm de NTAUTH-131.
+   `oci.yaml` (build, scan Trivy, SBOM, signature cosign, publication GHCR). Publication npm des
+   packages en pause (décision 5.4) : leurs tags ne publient rien.
 4. Le workflow GitFlow de NeoTamia promeut la release vers `main`.
 5. Relever les digests publiés : ils vont dans `deploy/production.env` (déploiement par digest).
 
@@ -70,15 +70,15 @@ production.
 
 Pas de bascule depuis la v1 : c'est le premier branchement. Côté NTScout :
 
-| Réglage           | Valeur                                                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------- |
-| issuer, discovery | `https://$NTAUTH_DOMAIN/api/auth`, `/.well-known/openid-configuration`                               |
-| client            | `ntscout`, public, sans secret, Authorization Code + PKCE S256                                       |
-| scopes            | `openid profile email offline_access ntscout:access`                                                 |
-| `resource`        | `urn:neotamia:service:ntscout` à l'autorisation et au refresh                                        |
-| redirect URIs     | exactes, posées par `cli/seed-ntscout.js` (`NTSCOUT_REDIRECT_URIS`, `..._POST_LOGOUT_...`)           |
-| déconnexion       | `oauth2/end-session` avec `id_token_hint` et une `post_logout_redirect_uri` enregistrée              |
-| API NTScout       | `@neotamia/elysia-auth` à la version publiée par NTAUTH-131, option `environment` posée (NTAUTH-141) |
+| Réglage           | Valeur                                                                                                                                                            |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| issuer, discovery | `https://$NTAUTH_DOMAIN/api/auth`, `/.well-known/openid-configuration`                                                                                            |
+| client            | `ntscout`, public, sans secret, Authorization Code + PKCE S256                                                                                                    |
+| scopes            | `openid profile email offline_access ntscout:access`                                                                                                              |
+| `resource`        | `urn:neotamia:service:ntscout` à l'autorisation et au refresh                                                                                                     |
+| redirect URIs     | exactes, posées par `cli/seed-ntscout.js` (`NTSCOUT_REDIRECT_URIS`, `..._POST_LOGOUT_...`)                                                                        |
+| déconnexion       | `oauth2/end-session` avec `id_token_hint` et une `post_logout_redirect_uri` enregistrée                                                                           |
+| API NTScout       | `@neotamia/elysia-auth` avec l'option `environment` posée (NTAUTH-141), obligatoire en production ; npm en pause (5.4) : source du package à choisir (question 9) |
 
 Ordre : staging NTAuth et NTScout, parcours P7 de bout en bout, puis production. NTScout n'a pas
 d'ancien fournisseur vers lequel revenir : sa mise en service suit le go de NTAuth, et son retour
@@ -158,12 +158,19 @@ Prises le 2026-12-25 :
 2. **Protection de `dev` et `main`** : checks `ci` requis et force push interdit, appliqués au
    moment de la fusion vers `dev`.
 3. **Récepteur des alertes** : ntfy (NTAUTH-142).
+4. **npm** : pas de publication pour l'instant (l'organisation `@neotamia` existe) ;
+   `npm-release.yaml` ne se lance plus qu'à la main, en dry run.
+5. **Rotation de `BETTER_AUTH_SECRETS`** (NTAUTH-128) : commande opérateur explicite, le mode
+   `emergency` supprime toutes les sessions, TM-19 en « Mitigated » : validé tel quel.
+6. **Issue amont Bun** (NTAUTH-133) : ne pas l'ouvrir pour l'instant ; aucun doublon trouvé.
 
 En attente :
 
-4. **Staging** : pas encore de VPS. NTAUTH-125 et les preuves « depuis staging » de NTAUTH-109 à 115
+7. **Staging** : pas encore de VPS. NTAUTH-125 et les preuves « depuis staging » de NTAUTH-109 à 115
    restent ouvertes ; en attendant, mesures locales derrière Nook.
-5. **Validation du plan** : pas encore lu par le propriétaire.
+8. **Validation du plan** : pas encore lu par le propriétaire.
+9. **`@neotamia/elysia-auth` pour NTScout sans npm** : tarball de la release attaché au tag GitHub,
+   dépendance Git épinglée sur le tag, ou réactivation de GitHub Packages seul.
 
 ## 6. Fait sans attendre
 

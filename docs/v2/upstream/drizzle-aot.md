@@ -1,6 +1,10 @@
 # Erreur de types du bundle `.aot.ts` (NTAUTH-133, T9)
 
-État au 2026-12-25 : texte d'issue prêt, **non publié**. À publier par le propriétaire.
+État au 2026-12-25 : texte d'issue prêt, **non publié** (décision du propriétaire : ne pas
+l'ouvrir pour l'instant). Recherche des doublons sur `oven-sh/bun` le même jour : aucune issue ne
+décrit ce défaut ; voisines, sans le couvrir : #51166 (vérification du `.aot.ts` qui ignore
+`types` du tsconfig), #51167 et #51397 (pouvoir ne pas émettre de `.aot.ts`). Refaire cette
+recherche avant toute publication.
 
 ## Diagnostic
 
