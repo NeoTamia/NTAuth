@@ -266,8 +266,13 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
           handler: createAuthMiddleware(async context => {
             if (!binding.bound) throw invalidToken();
             const runtime = binding.runtime;
-            const header = context.headers?.get("authorization") ?? "";
-            const token = /^Bearer\s+(\S+)$/i.exec(header)?.[1] ?? stringField(bodyOf(context), "access_token");
+            // Any Authorization header must be a well-formed Bearer (V2-13): Better Auth also reads a
+            // bare token or another scheme, which would skip the checks below.
+            const header = context.headers?.get("authorization");
+            const bearer =
+              header === null || header === undefined ? undefined : /^Bearer +([^\s]+)$/i.exec(header)?.[1];
+            if (header !== null && header !== undefined && !bearer) throw invalidToken();
+            const token = bearer ?? stringField(bodyOf(context), "access_token");
             if (!token) return;
             let payload: JWTPayload;
             try {
