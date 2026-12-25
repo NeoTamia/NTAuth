@@ -27,11 +27,12 @@ RUN apt-get update \
 
 FROM workspace AS api-build
 RUN bun --filter @neotamia/ntauth-api build
-# Operator commands (P1, SEC-03), run with `docker compose exec api bun cli/<name>.js`. Bundled next
+# Operator commands (P1, SEC-03, SEC-15), run with `docker compose exec api bun cli/<name>.js`. Bundled next
 # to dist/ so that `../migrations` resolves to the image's migrations like the API's.
 RUN bun build apps/api/src/cli/bootstrap-admin.ts --outfile cli/bootstrap-admin.js --target bun \
     && bun build packages/database/src/seed-ntscout.ts --outfile cli/seed-ntscout.js --target bun \
-    && bun build packages/database/src/reset-mfa-cli.ts --outfile cli/reset-mfa.js --target bun
+    && bun build packages/database/src/reset-mfa-cli.ts --outfile cli/reset-mfa.js --target bun \
+    && bun build apps/api/src/cli/secret-rotated.ts --outfile cli/secret-rotated.js --target bun
 
 FROM runtime AS api
 COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
