@@ -138,10 +138,7 @@ export function createApp(deps: AppDependencies) {
           routeBodyLimit(pathname),
           deps.rateLimiter.maxBodyBytes({ request, pathname }) ?? Number.POSITIVE_INFINITY
         );
-        // PARSE_ERROR: a dedicated 413 code would repeat in every route of the App type (about 50 KB).
-        if (await exceedsBodyLimit(request, bodyLimit)) {
-          return problemOf(requestId, "PARSE_ERROR", { detail: "Request body too large" });
-        }
+        if (await exceedsBodyLimit(request, bodyLimit)) return problemOf(requestId, "PAYLOAD_TOO_LARGE");
 
         const rejection = await deps.rateLimiter.check({ request, pathname, ip });
         if (rejection) {

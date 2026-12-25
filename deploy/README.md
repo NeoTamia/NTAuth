@@ -30,7 +30,7 @@ y compris un body chunked ou HTTP/2 sans longueur, que Caddy transmettrait sinon
 derrière le catch-all ne reçoit donc jamais plus. L'API a le même plafond (`maxRequestBodySize`), puis
 une limite par route avant tout rate limit : 16 Kio pour les routes dont le sujet est lu dans le body
 (connexion, mot de passe oublié, reset, invitations, `oauth2/token`), 256 Kio pour les policies,
-64 Kio ailleurs. Au-delà, l'API répond `400 PARSE_ERROR` (« Request body too large »).
+64 Kio ailleurs. Au-delà, l'API répond `413 PAYLOAD_TOO_LARGE` (RFC 9457).
 
 ## Premier déploiement
 

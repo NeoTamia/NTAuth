@@ -64,6 +64,7 @@ describe("problem catalogue", () => {
     }
     expect(PROBLEMS.MFA_ENROLLMENT_REQUIRED.status).toBe(428);
     expect(PROBLEMS.MFA_LOCKED.status).toBe(429);
+    expect(PROBLEMS.PAYLOAD_TOO_LARGE.status).toBe(413);
     expect(problemType("MFA_CHALLENGE_REQUIRED")).toBe("mfa-challenge-required");
   });
 

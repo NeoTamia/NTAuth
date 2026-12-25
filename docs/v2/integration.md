@@ -131,7 +131,7 @@ build de production, vérifiée par `test:e2e`), limites de débit actives. Arr�
 | T11 | Porter le reste de la suite navigateur de L6 (adaptateur en mémoire) sur l'API réelle, scénario par scénario                                                                                                                                                                                                                                                                                               | L6             |
 | T12 | `smoke-production.sh` et `test:chaos` dans la CI (jobs manuels)                                                                                                                                                                                                                                                                                                                                            | SEC-28, SEC-33 |
 | T13 | Badge « Mode administrateur : 11 min » vu juste après l'élévation (arrondi par excès du décompte côté web)                                                                                                                                                                                                                                                                                                 | L6             |
-| T14 | Code d'erreur dédié `413 PAYLOAD_TOO_LARGE` : ajouter un code au catalogue alourdit le type `App` d'environ 50 Ko (union répétée dans chaque route) ; les limites par route répondent donc `400 PARSE_ERROR` (« Request body too large »)                                                                                                                                                                  |
+| T14 | Fait (NTAUTH-139) : les limites par route répondent `413 PAYLOAD_TOO_LARGE` (RFC 9457). Le type `App` ne recopie plus les erreurs du hook global dans chaque route (866 Ko, puis 290 Ko ; garde `bun run types:size` à 400 Kio), voir [`app-type.md`](./app-type.md)                                                                                                                                       |
 | T15 | Client OAuth réactivé : un access token lié à une session encore vivante redevient valable pour le reste de ses 15 min (les familles, elles, restent révoquées) ; le borner demanderait une date de désactivation sur `oauth_client`                                                                                                                                                                       |
 | T16 | `@neotamia/elysia-auth` : signaler au démarrage l'option `environment` absente quand des policies utilisent `service.environment` (depuis V2-17, un `Deny` conditionné dessus s'applique alors toujours)                                                                                                                                                                                                   |
 
@@ -192,8 +192,8 @@ TM-19 citent les correctifs ; les risques résiduels listent les réserves ci-de
 
 Écarts et choix faits pendant les correctifs :
 
-- Les bodies trop gros répondent `400 PARSE_ERROR` et non `413` (T14) ; au-delà de 1 Mio, Bun et
-  Caddy répondent `413` sans corps RFC 9457.
+- Les bodies trop gros répondent `413 PAYLOAD_TOO_LARGE` (RFC 9457, T14 fait par NTAUTH-139) ;
+  au-delà de 1 Mio, Bun et Caddy répondent `413` sans corps RFC 9457.
 - V2-04 ajoute la colonne `user.auth_generation` (migration `20261225133956_auth_generation`, avec
   `down.sql`, voir `schema-requests.md`) ; la suspension d'une organisation entière n'incrémente pas
   la génération de chaque membre et s'appuie sur les contrôles de statut du refresh et des claims.

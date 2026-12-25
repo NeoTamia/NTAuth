@@ -32,7 +32,7 @@ async function raw(
   path: string,
   body: string,
   options: { chunked: boolean }
-): Promise<{ status: number; body: string }> {
+): Promise<{ status: number; headers: string; body: string }> {
   const { promise, resolve } = Promise.withResolvers<string>();
   let buffer = "";
   const socket = await Bun.connect({
@@ -61,6 +61,7 @@ async function raw(
   const response = await promise;
   return {
     status: Number(/^HTTP\/1\.1 (\d{3})/.exec(response)?.[1]),
+    headers: response.slice(0, response.indexOf("\r\n\r\n")).toLowerCase(),
     body: response.slice(response.indexOf("\r\n\r\n") + 4),
   };
 }
@@ -73,7 +74,8 @@ describe("V2-NV1 body limits", () => {
     const user = await createUserWithPassword(runtime, { email: "v2-nv1-huge@example.test" });
     const before = await jobCount();
     const response = await raw("/api/v1/password/forgot", padded(user.email, 2 * 1024 * 1024), { chunked: true });
-    expect([400, 413]).toContain(response.status);
+    // 413 either way: from the route limit, or from Bun's ceiling when the cut comes first.
+    expect(response.status).toBe(413);
     expect(await jobCount()).toBe(before);
     // Bun's own ceiling (413 for any read past it) is part of the app's serve options.
     const config = (runtime.app as unknown as { "~config": { serve?: { maxRequestBodySize?: number } } })["~config"];
@@ -85,8 +87,14 @@ describe("V2-NV1 body limits", () => {
     const user = await createUserWithPassword(runtime, { email: "v2-nv1-chunked@example.test" });
     const before = await jobCount();
     const response = await raw("/api/v1/password/forgot", padded(user.email, 200 * 1024), { chunked: true });
-    expect(response.status).toBe(400);
-    expect(JSON.parse(response.body)).toMatchObject({ code: "PARSE_ERROR", detail: "Request body too large" });
+    expect(response.status).toBe(413);
+    expect(response.headers).toMatch(/^content-type: application\/problem\+json/m);
+    expect(JSON.parse(response.body)).toMatchObject({
+      type: "payload-too-large",
+      code: "PAYLOAD_TOO_LARGE",
+      title: "Payload too large",
+      status: 413,
+    });
     expect(await jobCount()).toBe(before);
   });
 
@@ -94,7 +102,7 @@ describe("V2-NV1 body limits", () => {
     peer = "192.0.2.53";
     const tooLarge = async (path: string, bytes: number) => {
       const response = await raw(path, `{"name":"${"x".repeat(bytes)}"}`, { chunked: false });
-      return response.status === 400 && response.body.includes("Request body too large");
+      return response.status === 413 && response.body.includes('"code":"PAYLOAD_TOO_LARGE"');
     };
     expect(await tooLarge("/api/v1/me", 100 * 1024)).toBe(true);
     expect(await tooLarge("/api/v1/policies/validate", 100 * 1024)).toBe(false);
@@ -110,7 +118,7 @@ describe("V2-08 padded bodies", () => {
       peer = address;
       for (const chunked of [false, true]) {
         const response = await raw("/api/v1/password/forgot", padded(user.email, 17 * 1024), { chunked });
-        expect(response.status).toBe(400);
+        expect(response.status).toBe(413);
       }
     }
     expect(await jobCount()).toBe(before);

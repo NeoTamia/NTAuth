@@ -4,6 +4,7 @@
 export const PROBLEMS = {
   VALIDATION_ERROR: { status: 422, title: "Invalid request" },
   PARSE_ERROR: { status: 400, title: "Invalid request body" },
+  PAYLOAD_TOO_LARGE: { status: 413, title: "Payload too large" },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: "Unsupported media type" },
   CSRF_REJECTED: { status: 403, title: "Cross-site request rejected" },
   AUTHENTICATION_REQUIRED: { status: 401, title: "Authentication required" },

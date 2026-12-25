@@ -18,8 +18,8 @@ test.describe("V2-NV1 body limits through Nitro", () => {
     const huge = await request.post("/api/v1/password/forgot", { headers, data: json(2 * 1024 * 1024) });
     expect(refusedEarly(413)).toContain(huge.status());
     const padded = await request.post("/api/v1/password/forgot", { headers, data: json(32 * 1024) });
-    expect(padded.status()).toBe(400);
-    expect(await padded.json()).toMatchObject({ code: "PARSE_ERROR", detail: "Request body too large" });
+    expect(padded.status()).toBe(413);
+    expect(await padded.json()).toMatchObject({ code: "PAYLOAD_TOO_LARGE", status: 413 });
   });
 
   test("a chunked body is streamed, not buffered: the API cuts it at its route limit", async ({ baseURL }) => {
@@ -43,6 +43,6 @@ test.describe("V2-NV1 body limits through Nitro", () => {
       // Node streams a request body only in half-duplex mode.
       ...({ duplex: "half" } as object),
     });
-    expect([...refusedEarly(400), 413]).toContain(response.status);
+    expect(refusedEarly(413)).toContain(response.status);
   });
 });
