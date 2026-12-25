@@ -31,7 +31,8 @@ export interface CreateAuthOptions {
 export const SESSION_EXPIRES_IN_SECONDS = 7 * 24 * 60 * 60;
 export const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60;
 // Same message and status as a wrong password: a disabled account is not revealed (P2, 5.2).
-const INVALID_CREDENTIALS = { code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password" };
+/** Byte for byte Better Auth's answer, key order included (V2-05): the body must not tell the cases apart. */
+const INVALID_CREDENTIALS = { message: "Invalid email or password", code: "INVALID_EMAIL_OR_PASSWORD" };
 
 async function accountOf(db: Database, email: string): Promise<{ id: string; allowed: boolean } | undefined> {
   const rows = await db.execute<{ id: string; allowed: boolean }>(
@@ -125,6 +126,10 @@ export function createAuth(options: CreateAuthOptions) {
         // Unknown emails fall through to Better Auth, which answers the same error.
         const account = email === undefined ? undefined : await accountOf(db, email);
         if (account && !account.allowed) {
+          // Same work as Better Auth for an unknown email or a wrong password (V2-05): without it the
+          // answer time tells suspended, deactivated and unverified accounts apart.
+          const password = (context.body as { password?: unknown } | undefined)?.password;
+          await context.context.password.hash(typeof password === "string" ? password : "");
           await auditSignIn(db, context.request, { outcome: "denied", reason: "account_inactive", userId: account.id });
           throw new APIError("UNAUTHORIZED", INVALID_CREDENTIALS);
         }
