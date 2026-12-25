@@ -10,6 +10,7 @@ import {
   UuidSchema,
 } from "./common";
 import { OrganizationRoleSchema } from "./enums";
+import type { OAuthScope as OAuthScopeOfPermissions } from "@neotamia/permissions";
 
 export const OAuthScopeSchema = Type.Union([
   Type.Literal("openid"),
@@ -186,7 +187,12 @@ export const AccessTokenClaimsSchema = Type.Object(
   { additionalProperties: false }
 );
 
-export type OAuthScope = Static<typeof OAuthScopeSchema>;
+// Declared once, in @neotamia/permissions (the API's declaration bundle refuses two `OAuthScope`);
+// the schema above must list exactly the same scopes.
+export type { OAuthScope } from "@neotamia/permissions";
+type SameScopes<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const scopesMatch: SameScopes<Static<typeof OAuthScopeSchema>, OAuthScopeOfPermissions> = true;
+void scopesMatch;
 export type OAuthClient = StaticDecode<typeof OAuthClientSchema>;
 export type PublicOAuthClient = Static<typeof PublicOAuthClientSchema>;
 export type AuthorizationContext = Static<typeof AuthorizationContextSchema>;

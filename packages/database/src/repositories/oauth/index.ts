@@ -19,7 +19,7 @@ export interface AuthorizationContextKey {
   requestHash: string;
 }
 
-export interface AuthorizationContext extends AuthorizationContextKey {
+export interface StoredAuthorizationContext extends AuthorizationContextKey {
   id: string;
   userId: string;
   organizationId: string;
@@ -33,7 +33,7 @@ export interface AuthorizationContext extends AuthorizationContextKey {
 export async function saveAuthorizationContext(
   db: Executor,
   input: AuthorizationContextKey & { userId: string; organizationId: string; expiresAt: Date }
-): Promise<AuthorizationContext> {
+): Promise<StoredAuthorizationContext> {
   const [row] = await db
     .insert(oauthAuthorizationContexts)
     .values(input)
@@ -56,7 +56,7 @@ export async function findAuthorizationContext(
   db: Executor,
   key: AuthorizationContextKey,
   now: Date
-): Promise<AuthorizationContext | null> {
+): Promise<StoredAuthorizationContext | null> {
   const [row] = await db
     .select()
     .from(oauthAuthorizationContexts)

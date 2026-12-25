@@ -5,8 +5,11 @@
 import { sql } from "drizzle-orm";
 import { boolean, check, index, pgTable, text, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 import { createdAt, tz, updatedAt } from "./_columns";
+import type { UserStatus } from "@neotamia/ntauth-contracts";
 
-export type UserStatus = "active" | "suspended" | "deactivated" | "deleted";
+// Declared once, in the contracts (see organizations.ts).
+
+export type { UserStatus };
 
 export const user = pgTable(
   "user",

@@ -13,10 +13,12 @@ import {
 } from "drizzle-orm/pg-core";
 import { createdAt, tz, updatedAt } from "./_columns";
 import { user } from "./auth";
+import type { MembershipStatus, OrganizationRole, OrganizationStatus } from "@neotamia/ntauth-contracts";
 
-export type OrganizationStatus = "active" | "suspended";
-export type OrganizationRole = "owner" | "admin" | "member";
-export type MembershipStatus = "active" | "suspended" | "removed";
+// One declaration per name across the workspace: the API's declaration bundle flattens names and
+// refuses two different `OrganizationRole` (TS2300). The contracts are the source.
+
+export type { MembershipStatus, OrganizationRole, OrganizationStatus };
 export type InvitationStatus = "pending" | "accepted" | "cancelled";
 
 export const platformRoleAssignments = pgTable(

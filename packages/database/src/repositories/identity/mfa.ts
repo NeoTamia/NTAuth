@@ -3,6 +3,7 @@
 // concurrent challenges, enrollments and resets of one user are serialized, whatever the session.
 // Refusals that must survive (failed attempts, lock, audit) are returned instead of thrown: a thrown
 // error would roll the counters back. The route turns them into problems after the commit.
+import type { MfaState } from "@neotamia/ntauth-contracts";
 import { and, eq, ne } from "drizzle-orm";
 import { recordAudit, type AuditActor } from "../../audit";
 import type { Executor, Transaction } from "../../client";
@@ -154,7 +155,7 @@ export async function elevateSession(
   return { ok: true, elevatedUntil };
 }
 
-export interface MfaEnrollmentStarted {
+export interface MfaEnrollmentStart {
   otpauthUri: string;
   secret: string;
   expiresAt: Date;
@@ -176,7 +177,7 @@ export async function startMfaEnrollment(
     verifyPassword: (input: { hash: string; password: string }) => Promise<boolean>;
   },
   context: MfaContext
-): Promise<{ ok: true; started: MfaEnrollmentStarted } | MfaRefusal> {
+): Promise<{ ok: true; started: MfaEnrollmentStart } | MfaRefusal> {
   const row = await lockEnrollment(tx, input.userId);
   const replacing = Boolean(row?.verifiedAt);
   const deny = async (reason: string) =>
@@ -353,7 +354,7 @@ export async function resetMfa(
   return { removed: existed };
 }
 
-export type MfaState = "not_enrolled" | "pending" | "verified";
+export type { MfaState };
 
 export interface MfaSummary {
   state: MfaState;
