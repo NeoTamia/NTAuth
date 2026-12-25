@@ -1,5 +1,4 @@
-// Component test support: every fetch goes to the in-memory API adapter (tests/support/fake-api.ts),
-// the same one the browser tests serve on port 58280.
+// Component test support: every fetch goes to the in-memory API adapter (tests/support/fake-api.ts).
 import { vi } from "vitest";
 import { createFakeApi, type FakeApiOptions } from "../support/fake-api";
 
