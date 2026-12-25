@@ -14,6 +14,11 @@ export const oauthClient = pgTable(
     clientSecret: text("client_secret"),
     clientDiscoveryId: text("client_discovery_id"),
     disabled: boolean("disabled").default(false),
+    /**
+     * NTAuth (NTAUTH-140): set to the time of each disabling; the verifier refuses an access token
+     * whose `iat` is earlier, so re-enabling the client revives none of them. Null: never disabled.
+     */
+    tokensValidAfter: tz("tokens_valid_after"),
     skipConsent: boolean("skip_consent"),
     enableEndSession: boolean("enable_end_session"),
     subjectType: text("subject_type"),

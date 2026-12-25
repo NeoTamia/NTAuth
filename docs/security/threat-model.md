@@ -86,9 +86,10 @@ Les réserves des lignes `Partiel` et `Planned` sont reprises comme tickets dans
 l'exploitation (signature d'images, exercice de restauration), TM-19 n'affecte que la procédure de
 rotation de `BETTER_AUTH_SECRETS`, documentée avec sa limite dans `docs/operations/secret-rotation.md`.
 La revue de sécurité finale (6.4) a eu lieu le 2026-12-25 sur `06879a0`
-(`.pocs/ntauth-v2-security-audit-2026-12-25.md`) ; ses constats sont corrigés. Restent, mineurs :
-après la réactivation d'un client désactivé, un access token lié à une session vivante redevient
-valable pour le reste de ses 15 minutes ; la suspension d'une organisation entière s'appuie sur les
+(`.pocs/ntauth-v2-security-audit-2026-12-25.md`) ; ses constats sont corrigés. Un client désactivé
+puis réactivé ne fait revivre aucun access token émis avant la désactivation
+(`oauth_client.tokens_valid_after`, NTAUTH-140), au cache de policies du resource server près (5 s
+par défaut, 30 s au plus). Restent, mineurs : la suspension d'une organisation entière s'appuie sur les
 contrôles de statut du refresh et des claims plutôt que sur la génération de révocation (V2-04) ; le
 cache JWKS d'un resource server garde une clé retirée en urgence jusqu'à 10 minutes, mais
 `effective-policies` refuse ses tokens (V2-03).

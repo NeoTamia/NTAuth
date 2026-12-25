@@ -137,7 +137,7 @@ build de production, vérifiée par `test:e2e`), limites de débit actives. Arr�
 | T12 | `smoke-production.sh` et `test:chaos` dans la CI (jobs manuels)                                                                                                                                                                                                                                                                                                                                            | SEC-28, SEC-33 |
 | T13 | Badge « Mode administrateur : 11 min » vu juste après l'élévation (arrondi par excès du décompte côté web)                                                                                                                                                                                                                                                                                                 | L6             |
 | T14 | Code d'erreur dédié `413 PAYLOAD_TOO_LARGE` : ajouter un code au catalogue alourdit le type `App` d'environ 50 Ko (union répétée dans chaque route) ; les limites par route répondent donc `400 PARSE_ERROR` (« Request body too large »)                                                                                                                                                                  |
-| T15 | Client OAuth réactivé : un access token lié à une session encore vivante redevient valable pour le reste de ses 15 min (les familles, elles, restent révoquées) ; le borner demanderait une date de désactivation sur `oauth_client`                                                                                                                                                                       |
+| T15 | Fait (NTAUTH-140) : `oauth_client.tokens_valid_after` posé à chaque désactivation ; réactivé, le client ne fait revivre aucun access token d'`iat` antérieur ; délai côté resource server : cache de policies d'`elysia-auth`, 5 s par défaut, 30 s au plus (décision 15 de `l4-oauth.md`)                                                                                                                 |
 | T16 | `@neotamia/elysia-auth` : signaler au démarrage l'option `environment` absente quand des policies utilisent `service.environment` (depuis V2-17, un `Deny` conditionné dessus s'applique alors toujours)                                                                                                                                                                                                   |
 
 ## 6. Audit de sécurité final et correctifs (2026-12-25)
@@ -184,12 +184,12 @@ Les exigences jugées partielles par l'audit, et leur nouvel état :
 | SEC-06   | partiel | tenu    | un NUL fourni par le client ne fait plus échouer l'audit (V2-14)  |
 | SEC-09   | tenu    | tenu    | bodies bornés avant le rate limiter (V2-08, V2-NV1)               |
 | SEC-16   | partiel | partiel | mesure en staging toujours à faire (T1)                           |
-| SEC-24   | partiel | tenu    | V2-04, V2-11, V2-13 corrigés ; réserve T15                        |
+| SEC-24   | partiel | tenu    | V2-04, V2-11, V2-13 corrigés ; T15 corrigé (NTAUTH-140)           |
 | SEC-25   | partiel | tenu    | V2-01, V2-05, V2-08, V2-09, V2-10 corrigés                        |
 | SEC-27   | partiel | tenu    | V2-06, V2-14 corrigés                                             |
 | SEC-28   | tenu    | tenu    | SMTP : TLS exigé (V2-02)                                          |
 | SEC-29   | tenu    | tenu    | règle de suspension appliquée à l'IAM (V2-07)                     |
-| SEC-34   | partiel | tenu    | V2-06, V2-12 corrigés ; réserve T15                               |
+| SEC-34   | partiel | tenu    | V2-06, V2-12 corrigés ; T15 corrigé (NTAUTH-140)                  |
 | SEC-35   | partiel | tenu    | rotation d'urgence immédiate (V2-03)                              |
 
 Threat model (`docs/security/threat-model.md`) : TM-01, TM-02, TM-03, TM-05, TM-08, TM-10, TM-16 et

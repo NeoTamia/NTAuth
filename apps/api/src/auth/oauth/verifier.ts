@@ -28,7 +28,10 @@ export interface NTAuthAccessTokenVerifier extends AccessTokenVerifier {
    * `audience`, when given, must be one of the `aud` values.
    */
   verifySignature(token: string, options?: { audience?: string; typ?: string }): Promise<JWTPayload>;
-  /** User active, `jti` not revoked and session alive (or offline family alive), in one query. */
+  /**
+   * User active, client enabled since before `iat`, `jti` not revoked and session alive (or offline
+   * family alive), in one query.
+   */
   isActive(claims: ActiveTokenClaims): Promise<boolean>;
   /** Drops the cached keys (after a rotation); the next verification reloads them. */
   invalidate(): void;
@@ -37,7 +40,7 @@ export interface NTAuthAccessTokenVerifier extends AccessTokenVerifier {
 /** The claims `isActive` reads. */
 export type ActiveTokenClaims = Pick<
   AccessTokenClaims,
-  "sid" | "sub" | "jti" | "client_id" | "organization_id" | "scope"
+  "sid" | "sub" | "jti" | "client_id" | "organization_id" | "scope" | "iat"
 >;
 
 /**
@@ -128,9 +131,13 @@ export function createNTAuthAccessTokenVerifier(options: {
         exists(
           select 1 from "user" u
           where u.id = ${claims.sub} and u.status = 'active'
-            -- A disabled client's tokens stop at once (V2-12).
+            -- A disabled client's tokens stop at once (V2-12), and those issued before its last
+            -- disabling stay refused once it is enabled again (NTAUTH-140). iat has whole
+            -- seconds: a token of the very second of the disabling is refused too.
             and exists(
-              select 1 from oauth_client c where c.client_id = ${claims.client_id} and c.disabled is not true
+              select 1 from oauth_client c
+              where c.client_id = ${claims.client_id} and c.disabled is not true
+                and (c.tokens_valid_after is null or c.tokens_valid_after <= to_timestamp(${claims.iat}))
             )
             and (
             exists(

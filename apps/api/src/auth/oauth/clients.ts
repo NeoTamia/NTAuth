@@ -152,18 +152,22 @@ export async function updateClient(
   if (input.uri !== undefined) set.uri = input.uri;
   if (input.icon !== undefined) set.icon = input.icon;
   if (input.disabled !== undefined) set.disabled = input.disabled;
+  const disabling = input.disabled === true && !current.disabled;
+  // NTAUTH-140: the verifier refuses any access token issued before this instant, so enabling the
+  // client again later revives none of the tokens issued until now.
+  if (disabling) set.tokensValidAfter = set.updatedAt;
   const fields = Object.keys(input)
     .filter(key => input[key as keyof UpdateClientInput] !== undefined)
     .toSorted()
     .join(",");
-  const disabling = input.disabled === true && !current.disabled;
   let revokedRefreshTokens = 0;
   await withTransaction(runtime.db, async tx => {
     // The client row first: a token request in flight waits on it, then sees the client disabled.
     await tx.update(schema.oauthClient).set(set).where(eq(schema.oauthClient.clientId, clientId));
     if (disabling) {
       // V2-12 (docs/v2/l4-oauth.md: a disabled client ends its families): re-enabling the client
-      // later must not revive them. Access tokens stop at the verifier, which reads `disabled`.
+      // later must not revive them. Access tokens stop at the verifier, which reads `disabled` and,
+      // once the client is enabled again, `tokens_valid_after`.
       const now = runtime.clock.now();
       const revoked = await tx.execute<{ id: string }>(sql`
         update oauth_refresh_token set revoked = ${now} where client_id = ${clientId} and revoked is null returning id
