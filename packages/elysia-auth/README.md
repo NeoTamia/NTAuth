@@ -49,15 +49,15 @@ const app = new Elysia()
 
 `auth` is an `NTAuthRequestContext`:
 
-| Member                        | Content                                                                                                                     |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `claims`                      | verified claims: `iss`, `sub`, `aud`, `azp`, `client_id`, `exp`, `iat`, `jti`, `sid`, `organization_id`, `service`, `scope` |
-| `subject`, `organizationId`   | `sub` and `organization_id`                                                                                                 |
-| `scopes`                      | granted scopes                                                                                                              |
-| `policies`                    | `{ etag, statements }`: effective statements for (subject, organization, service)                                           |
-| `conditionContext`            | variables used by policy conditions (`user.*`, `organization.*`, `service.*`)                                               |
-| `can(action, resource)`       | deny-first `PolicyDecision` (`allowed`, `reason`, matched statement IDs)                                                    |
-| `authorize(action, resource)` | throws `NTAuthError("FORBIDDEN")` unless allowed                                                                            |
+| Member                        | Content                                                                                                                                                                                              |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claims`                      | verified claims: `iss`, `sub`, `aud`, `azp`, `client_id`, `exp`, `iat`, `jti`, `sid` (absent after an `offline_access` refresh once the NTAuth session ended), `organization_id`, `service`, `scope` |
+| `subject`, `organizationId`   | `sub` and `organization_id`                                                                                                                                                                          |
+| `scopes`                      | granted scopes                                                                                                                                                                                       |
+| `policies`                    | `{ etag, statements }`: effective statements for (subject, organization, service)                                                                                                                    |
+| `conditionContext`            | variables used by policy conditions (`user.*`, `organization.*`, `service.*`)                                                                                                                        |
+| `can(action, resource)`       | deny-first `PolicyDecision` (`allowed`, `reason`, matched statement IDs)                                                                                                                             |
+| `authorize(action, resource)` | throws `NTAuthError("FORBIDDEN")` unless allowed                                                                                                                                                     |
 
 Authentication runs in the transform phase, before validation: an anonymous caller gets a `401`,
 never a validation error that would describe the route's schema.

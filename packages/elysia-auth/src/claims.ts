@@ -2,7 +2,11 @@ import { NTAuthError } from "./errors";
 import type { ResolvedNTAuthOptions } from "./options";
 import type { NTAuthAccessTokenClaims } from "./types";
 
-/** Claim set of `AccessTokenClaimsSchema`, plus the registered `nbf` that jose checks when present. */
+/**
+ * Claim set of `AccessTokenClaimsSchema`, plus the registered `nbf` that jose checks when present.
+ * Every claim is required except `sid`, absent from a token refreshed through `offline_access` after
+ * the NTAuth session ended.
+ */
 export const ACCESS_TOKEN_CLAIM_KEYS = Object.freeze([
   "iss",
   "sub",
@@ -19,6 +23,7 @@ export const ACCESS_TOKEN_CLAIM_KEYS = Object.freeze([
 ] as const);
 const OPTIONAL_CLAIM_KEYS = Object.freeze(["nbf"] as const);
 const KNOWN_CLAIMS = new Set<string>([...ACCESS_TOKEN_CLAIM_KEYS, ...OPTIONAL_CLAIM_KEYS]);
+const REQUIRED_CLAIM_KEYS = ACCESS_TOKEN_CLAIM_KEYS.filter(key => key !== "sid");
 
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -56,7 +61,7 @@ export function parseScope(value: unknown): string[] | undefined {
 
 /**
  * Strict claim checks after jose verified the signature, `typ`, `iss`, `aud` and the dates: every
- * claim of the contract present and typed, no unknown claim (`policies_etag` included, SEC-19),
+ * claim of the contract present (`sid` optional) and typed, no unknown claim (`policies_etag` included, SEC-19),
  * `service` equal to the configured service, `organization_id` a UUID.
  */
 export function parseAccessTokenClaims(
@@ -65,13 +70,13 @@ export function parseAccessTokenClaims(
   nowSeconds: number
 ): { claims: NTAuthAccessTokenClaims; scopes: string[] } {
   for (const key of Object.keys(payload)) if (!KNOWN_CLAIMS.has(key)) throw invalid(`has an unknown claim`);
-  for (const key of ACCESS_TOKEN_CLAIM_KEYS) if (!Object.hasOwn(payload, key)) throw invalid(`lacks ${key}`);
+  for (const key of REQUIRED_CLAIM_KEYS) if (!Object.hasOwn(payload, key)) throw invalid(`lacks ${key}`);
   const { iss, sub, aud, azp, client_id, exp, iat, nbf, jti, sid, organization_id, service, scope } = payload;
   if (iss !== options.issuer) throw invalid("has another issuer");
   if (typeof sub !== "string" || !USER_ID_PATTERN.test(sub)) throw invalid("has an invalid sub");
   const audiences = audienceList(aud);
   if (!audiences?.includes(options.audience)) throw invalid("is not for this audience");
-  if (!isNonEmptyString(azp) || !isNonEmptyString(client_id) || !isNonEmptyString(sid)) {
+  if (!isNonEmptyString(azp) || !isNonEmptyString(client_id) || (sid !== undefined && !isNonEmptyString(sid))) {
     throw invalid("has an invalid client or session claim");
   }
   if (!Number.isSafeInteger(exp) || !Number.isSafeInteger(iat) || (nbf !== undefined && !Number.isSafeInteger(nbf))) {

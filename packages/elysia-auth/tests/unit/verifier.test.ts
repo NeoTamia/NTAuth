@@ -122,7 +122,11 @@ describe("access token checks", () => {
     ).resolves.toBeDefined();
   });
 
-  test.each(["sub", "azp", "client_id", "exp", "iat", "jti", "sid", "organization_id", "service", "scope", "aud"])(
+  test("accepts a token without sid (offline_access refresh after the NTAuth session ended)", async () => {
+    await expect(verifier.verifyAccessToken(await fake.signAccessToken({ omit: ["sid"] }))).resolves.toBeDefined();
+  });
+
+  test.each(["sub", "azp", "client_id", "exp", "iat", "jti", "organization_id", "service", "scope", "aud"])(
     "refuses a token without %s",
     async claim => {
       await expectRefused(await fake.signAccessToken({ omit: [claim] }), "INVALID_TOKEN");

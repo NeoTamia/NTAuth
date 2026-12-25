@@ -43,7 +43,7 @@ describe("parity with @neotamia/ntauth-contracts", () => {
     // TypeBox keeps schema options on the object without typing them.
     expect((AccessTokenClaimsSchema as { additionalProperties?: unknown }).additionalProperties).toBe(false);
     const required: string[] = [...AccessTokenClaimsSchema.required].toSorted();
-    expect(required).toEqual(claimKeys);
+    expect(required).toEqual(claimKeys.filter(key => key !== "sid"));
   });
 
   test("tokens of the fake NTAuth match AccessTokenClaimsSchema", async () => {

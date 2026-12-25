@@ -25,7 +25,10 @@ export const SERVICE_AUDIENCES: Readonly<Record<string, string>> = Object.freeze
   [NTSCOUT_SERVICE]: NTSCOUT_AUDIENCE,
 });
 
-/** Exact claim set of an NTAuth access token (no `policies_etag`, decision D2 / SEC-19). */
+/**
+ * Exact claim set of an NTAuth access token (no `policies_etag`, decision D2 / SEC-19). Every claim is
+ * present except `sid`, absent once an `offline_access` refresh family has outlived its session.
+ */
 export const NTAUTH_ACCESS_TOKEN_CLAIMS = Object.freeze([
   "iss",
   "sub",

@@ -17,7 +17,8 @@ export interface NTAuthAccessTokenClaims {
   iat: number;
   nbf?: number;
   jti: string;
-  sid: string;
+  /** NTAuth session; absent once an `offline_access` refresh family has outlived it. */
+  sid?: string;
   organization_id: string;
   service: string;
   scope: string;
