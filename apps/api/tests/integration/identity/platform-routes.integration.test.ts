@@ -56,6 +56,7 @@ const FIXTURES: Record<string, RouteFixture> = {
   "POST /api/v1/users/:userId/sessions/revoke": { body: () => ({}), status: 200 },
   "PUT /api/v1/users/:userId/platform-roles/:role": { body: () => ({}), params: { role: "platform_admin" } },
   "DELETE /api/v1/users/:userId/platform-roles/:role": { params: { role: "platform_admin" } },
+  "GET /api/v1/email-jobs": { status: 200 },
   // L3
   "POST /api/v1/services": {
     body: ({ ownerUserId }) => ({ key: "sec26-created", name: "SEC-26 service", ownerUserId }),

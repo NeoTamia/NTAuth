@@ -1,5 +1,6 @@
 export * from "./audit";
 export * from "./common";
+export * from "./email-jobs";
 export * from "./enums";
 export * from "./iam";
 export * from "./identity";

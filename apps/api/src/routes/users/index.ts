@@ -1,5 +1,6 @@
 // Owned by lot L2: platform user administration (spec 1.5). Every route requires an elevated
-// platform administrator (SEC-26); lifecycle rules live in the users repository.
+// platform administrator (SEC-26); lifecycle rules live in the users repository. The outbox's failed
+// email jobs (NTAUTH-132) are a platform read of the same plugin.
 import {
   EmptyBodySchema,
   PlatformRoleParamsSchema,
@@ -24,6 +25,7 @@ import { Elysia } from "elysia";
 import { Type } from "typebox";
 import { routeAccess } from "../../http/guards";
 import type { RouteDependencies } from "../dependencies";
+import { emailJobRoutes } from "./email-jobs";
 import { publishInvalidations, requestActor } from "../organizations/support";
 
 const NoContent = { 204: Type.Undefined() };
@@ -32,6 +34,7 @@ export function userRoutes(deps: RouteDependencies) {
   const { db, guards, clock } = deps;
 
   return new Elysia({ name: "ntauth.routes.users", prefix: "/api/v1" })
+    .use(emailJobRoutes(deps))
     .get(
       "/users",
       { query: UserListQuerySchema, response: UserPageSchema, detail: routeAccess("PA") },

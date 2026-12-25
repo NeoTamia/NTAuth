@@ -44,6 +44,9 @@ test.describe("P2 platform admin sign-in and step-up", () => {
 
     // The pending request was replayed once: the alerts are loaded.
     await expect(page.getByTestId("admin-alerts")).toContainText("Rotation de la clé de signature proche");
+    // NTAUTH-132: failed emails, recipient masked, never the content.
+    await expect(page.getByTestId("email-failures")).toContainText("z•••@neotamia.test");
+    await expect(page.getByTestId("email-failures")).toContainText("SMTP_REJECTED");
     await expect(page.getByTestId("elevation-badge").filter({ visible: true })).toContainText(
       "Mode administrateur : 10 min"
     );

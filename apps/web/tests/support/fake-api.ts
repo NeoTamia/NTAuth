@@ -496,6 +496,16 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     "/api/v1/oauth/signing-keys",
     context => requirePlatformAdmin(context) ?? json({ items: world.signingKeys, nextCursor: null })
   );
+  route("GET", "/api/v1/email-jobs", context => {
+    const state = context.url.searchParams.get("state");
+    return (
+      requirePlatformAdmin(context) ??
+      page(
+        world.emailJobs.filter(job => !state || job.state === state),
+        context.url
+      )
+    );
+  });
   route("POST", "/api/v1/oauth/signing-keys/rotate", context => {
     const denied = requirePlatformAdmin(context);
     if (denied) return denied;

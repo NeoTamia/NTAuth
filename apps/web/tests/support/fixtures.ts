@@ -3,6 +3,7 @@
 import type {
   AuditEvent,
   CatalogEntry,
+  EmailJob,
   Group,
   Invitation,
   MembershipStatus,
@@ -79,6 +80,7 @@ export interface FakeWorld {
   consents: { userId: string; clientId: string; organizationId: string }[];
   selections: { userId: string; queryKey: string; organizationId: string }[];
   signingKeys: SigningKey[];
+  emailJobs: EmailJob[];
   audit: AuditEvent[];
   resetTokens: string[];
 }
@@ -511,6 +513,32 @@ export function createWorld(scenario: Scenario = "default"): FakeWorld {
     consents,
     selections: [],
     signingKeys,
+    emailJobs: [
+      {
+        id: uuid(901),
+        template: "email.invitation",
+        recipient: null,
+        state: "failed",
+        attempts: 5,
+        maxAttempts: 5,
+        lastErrorCode: "SMTP_REJECTED",
+        createdAt: at(days(1)),
+        nextAttemptAt: null,
+        failedAt: at(minutes(90)),
+      },
+      {
+        id: uuid(902),
+        template: "email.password_reset",
+        recipient: "z•••@neotamia.test",
+        state: "retrying",
+        attempts: 2,
+        maxAttempts: 5,
+        lastErrorCode: "SMTP_TIMEOUT",
+        createdAt: at(minutes(5)),
+        nextAttemptAt: new Date(now + minutes(1)),
+        failedAt: null,
+      },
+    ],
     audit,
     resetTokens: [VALID_RESET_TOKEN],
   };
