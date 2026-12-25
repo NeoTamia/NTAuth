@@ -3,6 +3,7 @@
 Before changing code or configuration, read [CODING_STANDARDS.md](CODING_STANDARDS.md).
 For development setup and branch/release conventions, read [CONTRIBUTING.md](CONTRIBUTING.md).
 For container or deployment changes, read [Docker deployment](deploy/README.md).
+For the NTAuth v2 rewrite (file ownership, frozen interfaces, schema process), read [docs/v2/README.md](docs/v2/README.md).
 
 - Use Bun from the repository root; the root `package.json` defines the runtime version and commands.
 - Keep changes scoped to the requested behavior. Extend the existing packages before adding infrastructure or dependencies.
