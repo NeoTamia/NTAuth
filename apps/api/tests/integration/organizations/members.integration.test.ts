@@ -5,6 +5,7 @@ import { removeMember, updateMember } from "@neotamia/ntauth-database/repositori
 import {
   insertTestMembership,
   insertTestOrganization,
+  insertTestService,
   insertTestUser,
   resetDatabase,
 } from "@neotamia/ntauth-database/test-support";
@@ -14,7 +15,6 @@ import { requestIdOf } from "@/http/request-context";
 import {
   auditRows,
   createL2Runtime,
-  memberIamRevocationAvailable,
   membershipOf,
   organizationWith,
   platformAdmin,
@@ -25,7 +25,6 @@ import {
 const clock = createTestClock(new Date());
 const { runtime } = await createL2Runtime(clock);
 const db = runtime.connection.db;
-const l3Ready = await memberIamRevocationAvailable(runtime);
 
 afterAll(async () => {
   await runtime.close();
@@ -82,7 +81,6 @@ describe("SEC-12 owner distinct from admin", () => {
       });
       expect(events[0]?.metadata).toMatchObject({ targetUserId: target.id, reason: "FORBIDDEN" });
 
-      if (change.kind === "remove" && !l3Ready) return; // removal success is covered by the repository test below
       const allowed = await send(owner.client);
       expect(allowed.status).toBe(change.kind === "patch" ? 200 : 204);
     });
@@ -320,11 +318,27 @@ describe("P5 member lifecycle", () => {
     expect(await auditRows(runtime, "member.removed")).toHaveLength(0);
   });
 
-  test.skipIf(!l3Ready)("DELETE removes the member end to end once lot L3 is merged", async () => {
+  test("P5 DELETE removes the member end to end: grants revoked by the actor, invalidation published", async () => {
     const { organization, members } = await organizationWith(runtime, ["owner", "member"]);
     const [owner, member] = members as [(typeof members)[number], (typeof members)[number]];
+    const service = await insertTestService(db, { ownerUserId: owner.id });
+    await db
+      .insert(schema.serviceGrants)
+      .values({ organizationId: organization.id, userId: member.id, service: service.key, createdByUserId: owner.id });
+    const generationKey = `ntauth:iam:gen:org:${organization.id}`;
+    const before = Number((await runtime.redis.get(generationKey)) ?? 0);
+
     expect((await owner.client.delete(memberPath(organization.id, member.id))).status).toBe(204);
     expect(await membershipOf(runtime, organization.id, member.id)).toMatchObject({ status: "removed" });
+    const [grant] = await db
+      .select()
+      .from(schema.serviceGrants)
+      .where(and(eq(schema.serviceGrants.organizationId, organization.id), eq(schema.serviceGrants.userId, member.id)));
+    expect(grant).toMatchObject({ status: "revoked", revokedByUserId: owner.id });
+    expect(Number(await runtime.redis.get(generationKey))).toBeGreaterThan(before);
+    const [event] = await auditRows(runtime, "member.removed");
+    expect(event?.metadata).toMatchObject({ targetUserId: member.id, revokedGrants: 1 });
+
     expect((await owner.client.delete(memberPath(organization.id, member.id))).status).toBe(204);
   });
 });

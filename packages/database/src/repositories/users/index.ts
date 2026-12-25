@@ -314,7 +314,7 @@ export async function deleteUser(
         for (const scope of invalidations) {
           if (scope.kind !== "member") continue;
           // oxlint-disable-next-line eslint/no-await-in-loop -- one transaction: statements run in order anyway.
-          await revokeIam(tx, scope.organizationId, input.userId);
+          await revokeIam(tx, scope.organizationId, input.userId, { actorUserId: input.actor.userId, now: input.now });
         }
         await tx
           .update(organizationMembers)

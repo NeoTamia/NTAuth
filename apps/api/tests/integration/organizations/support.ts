@@ -1,7 +1,6 @@
 // Fixtures of the L2 integration suites: actors with a signed-in browser, platform administrators
-// with an MFA elevation, and a detector for lot L3's frozen stub.
-import { createKeyring, NotImplementedError, schema, withTransaction, type Keyring } from "@neotamia/ntauth-database";
-import { revokeMemberIamState } from "@neotamia/ntauth-database/repositories/iam";
+// with an MFA elevation, and a recording double of lot L3's IAM revocation.
+import { createKeyring, schema, type Keyring } from "@neotamia/ntauth-database";
 import type { MemberIamRevoker } from "@neotamia/ntauth-database/repositories/organizations";
 import {
   grantTestPlatformAdmin,
@@ -116,24 +115,4 @@ export function recordingMemberIamRevoker() {
     return { revokedGrants: 1, detachedPolicies: 2, removedFromGroups: 3 };
   };
   return { calls, revoke };
-}
-
-class ProbeRollback extends Error {}
-
-/**
- * Whether lot L3 replaced its frozen stub. Route-level removal and deletion tests call the real
- * function, so they only run once L3 is merged; the repository tests inject the double above.
- */
-export async function memberIamRevocationAvailable(runtime: Runtime): Promise<boolean> {
-  try {
-    await withTransaction(runtime.connection.db, async tx => {
-      await revokeMemberIamState(tx, crypto.randomUUID(), "probe-user");
-      throw new ProbeRollback();
-    });
-  } catch (error) {
-    if (error instanceof NotImplementedError) return false;
-    if (error instanceof ProbeRollback) return true;
-    throw error;
-  }
-  return true;
 }

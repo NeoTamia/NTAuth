@@ -266,7 +266,7 @@ export async function removeMember(
           .where(
             and(eq(organizationMembers.organizationId, organization.id), eq(organizationMembers.userId, input.userId))
           );
-        const iam = await revokeIam(tx, organization.id, input.userId);
+        const iam = await revokeIam(tx, organization.id, input.userId, { actorUserId: input.actor.userId });
         await revokeOrganizationTokens(tx, organization.id, input.userId);
         await recordAudit(tx, {
           action: "member.removed",
