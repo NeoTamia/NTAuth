@@ -2,7 +2,7 @@
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { recordAudit, type AuditAction, type AuditEventInput } from "../../audit";
 import type { Database, Executor } from "../../client";
-import { DomainError } from "../../errors";
+import { DomainError, markDenialAudited } from "../../errors";
 
 export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 100;
@@ -106,6 +106,7 @@ export async function auditDenials<T, A extends AuditAction>(
         outcome: "denied",
         metadata: { ...denial.metadata, reason: error.code },
       } as AuditEventInput<A>);
+      markDenialAudited(error);
     }
     throw error;
   }

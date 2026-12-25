@@ -22,6 +22,20 @@ export class DomainError extends Error {
   }
 }
 
+const audited = new WeakSet<DomainError>();
+
+/**
+ * Marks a refusal whose `denied` audit event was already written by its domain (with the business
+ * action), so the API's catch-all `authorization.denied` does not record it twice.
+ */
+export function markDenialAudited(error: DomainError): void {
+  audited.add(error);
+}
+
+export function isDenialAudited(error: DomainError): boolean {
+  return audited.has(error);
+}
+
 /** Thrown by the frozen interfaces of the socle until their owning lot implements them. */
 export class NotImplementedError extends Error {
   constructor(feature: string) {

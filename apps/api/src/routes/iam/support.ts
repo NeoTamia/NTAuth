@@ -3,6 +3,7 @@
 import { ApiProblemSchema } from "@neotamia/ntauth-contracts";
 import {
   DomainError,
+  markDenialAudited,
   recordAudit,
   withTransaction,
   type AuditAction,
@@ -63,6 +64,7 @@ export async function authorizeAudited<T>(
           service: target.service ?? null,
           metadata: { errorCode: error.code },
         }).catch(() => deps.logger.warn("iam.audit.denied_failed", { requestId: requestIdOf(request) }));
+        markDenialAudited(error);
       }
     }
     throw error;

@@ -2,7 +2,7 @@
 // and security headers (SEC-06, SEC-30), OAuth CORS, CSRF (SEC-07), rate limits (SEC-09), then the
 // Better Auth whitelist (SEC-17) and the lot routes. Errors always leave through `problemOf` (SEC-18).
 import { openapi } from "@elysia/openapi";
-import { recordAudit } from "@neotamia/ntauth-database";
+import { DomainError, isDenialAudited, recordAudit } from "@neotamia/ntauth-database";
 import { normalizeRoute } from "@neotamia/ntauth-observability";
 import { Elysia, setupTypebox } from "elysia";
 import { version } from "../package.json";
@@ -53,6 +53,36 @@ async function auditLockout(deps: AppDependencies, requestId: string, rejection:
   }
 }
 
+/**
+ * `authorization.denied` (SEC-27): a 403 FORBIDDEN refused to an authenticated user by a socle
+ * guard (`requirePlatformAdmin`, `requireOrgRole`, `requireServiceOwner`) and not already audited by
+ * its domain with the business action. Not recorded: 401 (no actor), 404 (an outsider learns
+ * nothing, and enumeration must not fill the audit), 428 and 403 MFA_CHALLENGE_REQUIRED (the normal
+ * step-up flow, audited by `mfa.challenge`).
+ */
+async function auditForbidden(
+  deps: AppDependencies,
+  request: Request,
+  requestId: string,
+  route: string
+): Promise<void> {
+  const actor = await deps.guards.requireSession(request).catch(() => null);
+  if (!actor) return;
+  await recordAudit(deps.db, {
+    action: "authorization.denied",
+    outcome: "denied",
+    actor: { type: "user", userId: actor.userId },
+    requestId,
+    resourceType: "route",
+    metadata: {
+      errorCode: "FORBIDDEN",
+      method: request.method,
+      // The registered pattern (`/api/v1/users/:userId`): no identifier, no query.
+      route,
+    },
+  }).catch(() => deps.logger.warn("audit.write_failed", { action: "authorization.denied" }));
+}
+
 export function createApp(deps: AppDependencies) {
   const trustedOrigins = new Set(deps.trustedOrigins);
   const corsOrigins = new Set(deps.oauthCorsOrigins);
@@ -88,8 +118,11 @@ export function createApp(deps: AppDependencies) {
           return problemOf(requestId, "RATE_LIMITED", { retryAfterSeconds: rejection.retryAfterSeconds });
         }
       })
-      .onError(({ error, request }) => {
+      .onError(async ({ error, request, route }) => {
         const requestId = requestIdOf(request);
+        if (error instanceof DomainError && error.code === "FORBIDDEN" && !isDenialAudited(error)) {
+          await auditForbidden(deps, request, requestId, route ?? "unknown");
+        }
         const mapped = problemFromError(requestId, error);
         if (mapped) return mapped;
         deps.logger.error("request.failed", {

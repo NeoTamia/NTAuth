@@ -6,4 +6,6 @@ export const SYSTEM_AUDIT_ACTIONS = {
   "system.jobs.purged": ["count", "retentionDays"],
   "system.keyring.reencrypted": ["count", "fromVersion", "toVersion", "table"],
   "auth.secret.rotated": ["revokedSessions", "activeVersion"],
+  // A 403 FORBIDDEN of an authenticated user that no domain audited with its own action (guards).
+  "authorization.denied": ["errorCode", "method", "route"],
 } as const satisfies AuditActionMap;
