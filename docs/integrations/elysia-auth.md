@@ -54,7 +54,7 @@ listener opens.
    on an unknown `kid` at most every 30 s), `typ: at+jwt`, `iss`, `aud` membership, dates, the closed
    claim set, `service`, `organization_id`, required scopes.
 3. `GET <baseUrl>/api/v1/iam/effective-policies?organization_id=<claim>&service=ntscout` with the same
-   token, unless a cached answer for (subject, organization, service) is younger than the TTL. After the
+   token, unless a cached answer for (subject, organization, service, token `jti`) is younger than the TTL. After the
    TTL the call carries `If-None-Match` and NTAuth answers `304` when nothing changed.
 4. The handler calls `auth.authorize(action, resource)` or `auth.can(...)`.
 

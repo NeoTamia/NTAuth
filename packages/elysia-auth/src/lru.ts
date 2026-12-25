@@ -38,6 +38,12 @@ export class LruCache<Key, Value> {
     this.#entries.delete(key);
   }
 
+  /** Deletes every entry whose key satisfies `match`. */
+  deleteWhere(match: (key: Key) => boolean): void {
+    // Deleting the current key while iterating a Map is safe: iteration goes on with the next one.
+    for (const key of this.#entries.keys()) if (match(key)) this.#entries.delete(key);
+  }
+
   clear(): void {
     this.#entries.clear();
   }

@@ -90,7 +90,7 @@ effective-policies call forwards the caller's bearer token. Invalid options thro
   `exp`, `iat` and `nbf` with the clock tolerance, every claim of the NTAuth contract present and
   typed, no other claim, `service` equal to the option, `organization_id` a UUID, required scopes.
 - Effective policies: `GET {effectivePoliciesUrl}?organization_id=<claim>&service=<service>` with the
-  same bearer token, cached per (subject, organization, service) for `policyCacheTtlMs` in an LRU of
+  same bearer token, cached per (subject, organization, service, token `jti`) for `policyCacheTtlMs` in an LRU of
   10 000 entries; after the TTL the call sends `If-None-Match` and a `304` renews the entry. The answer
   must be about the token's subject, organization and service, and every statement must be valid for
   the service.

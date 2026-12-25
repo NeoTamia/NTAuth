@@ -57,13 +57,31 @@ describe("SEC-14 effective-policies cache", () => {
     expect(fake.callsTo(POLICIES_PATH)).toHaveLength(2);
   });
 
-  test("the cache key is (subject, organization, service): another organization is fetched", async () => {
+  test("the cache key is (subject, organization, service, jti): another organization is fetched", async () => {
     await verifier.authenticate(bearer(await fake.signAccessToken()));
     await verifier.authenticate(
       bearer(await fake.signAccessToken({ claims: { organization_id: "7c9e6679-7425-40de-944b-e07fc1f90ae7" } }))
     );
     await verifier.authenticate(bearer(await fake.signAccessToken({ claims: { sub: "AnotherUser123" } })));
     expect(fake.callsTo(POLICIES_PATH)).toHaveLength(3);
+  });
+
+  test("SEC-24 V2-11 a revoked token never rides on the entry another token of the user renews", async () => {
+    const start = Date.now();
+    setSystemTime(start);
+    const stolen = await fake.signAccessToken();
+    const legitimate = await fake.signAccessToken();
+    expect(await refusalCode(verifier.authenticate(bearer(stolen)))).toBe("accepted");
+    fake.revoke(String(JSON.parse(Buffer.from(stolen.split(".")[1] ?? "", "base64url").toString()).jti));
+    // The legitimate token keeps an entry fresh for the same (subject, organization, service); the
+    // stolen one is refused once its own entry is older than the TTL (5 s), the documented bound.
+    for (let step = 1; step <= 6; step += 1) {
+      setSystemTime(start + step * 5_001);
+      expect(await refusalCode(verifier.authenticate(bearer(legitimate)))).toBe("accepted");
+      expect(await refusalCode(verifier.authenticate(bearer(stolen)))).toBe("INVALID_TOKEN");
+    }
+    // Each token has its own entry: another token of the user is fetched.
+    expect(fake.callsTo(POLICIES_PATH).length).toBeGreaterThanOrEqual(8);
   });
 
   test("a weak ETag from a compressing proxy is accepted", async () => {

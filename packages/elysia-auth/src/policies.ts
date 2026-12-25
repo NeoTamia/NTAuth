@@ -151,15 +151,19 @@ export interface PolicyLoader {
 }
 
 /**
- * Effective policies with a local cache per (subject, organization, service): within the TTL no call
- * is made; after it, the call sends `If-None-Match` and a `304` renews the entry. Any failure denies
- * access (`503 NTAUTH_UNAVAILABLE`): a stale entry is never served on error.
+ * Effective policies with a local cache per (subject, organization, service, token `jti`): within
+ * the TTL no call is made; after it, the call sends `If-None-Match` and a `304` renews the entry. Any
+ * failure denies access (`503 NTAUTH_UNAVAILABLE`): a stale entry is never served on error. The `jti`
+ * is part of the key (V2-11): NTAuth checks the presented token on every call, so a token revoked on
+ * its own can never ride on an entry another token of the same user keeps renewing.
  */
 export function createPolicyLoader(
   options: Pick<ResolvedNTAuthOptions, "effectivePoliciesUrl" | "fetch" | "policyCacheTtlMs" | "service" | "timeoutMs">
 ): PolicyLoader {
   const cache = new LruCache<string, CacheEntry>(POLICY_CACHE_MAX_ENTRIES);
-  const keyOf = (subject: string, organizationId: string) => JSON.stringify([subject, organizationId, options.service]);
+  const scopeOf = (subject: string, organizationId: string) =>
+    JSON.stringify([subject, organizationId, options.service]);
+  const keyOf = (claims: NTAuthAccessTokenClaims) => `${scopeOf(claims.sub, claims.organization_id)}${claims.jti}`;
 
   async function request(token: string, claims: NTAuthAccessTokenClaims, key: string, cached: CacheEntry | undefined) {
     const url = new URL(options.effectivePoliciesUrl);
@@ -195,7 +199,7 @@ export function createPolicyLoader(
 
   return {
     async load(token, claims) {
-      const key = keyOf(claims.sub, claims.organization_id);
+      const key = keyOf(claims);
       const cached = cache.get(key);
       if (cached && Date.now() < cached.expiresAt) return cached.value;
       const value = await request(token, claims, key, cached);
@@ -203,8 +207,9 @@ export function createPolicyLoader(
       return value;
     },
     invalidate(scope) {
-      if (scope) cache.delete(keyOf(scope.subject, scope.organizationId));
-      else cache.clear();
+      if (!scope) return cache.clear();
+      const prefix = scopeOf(scope.subject, scope.organizationId);
+      cache.deleteWhere(key => key.startsWith(prefix));
     },
   };
 }
