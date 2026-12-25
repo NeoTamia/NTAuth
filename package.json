@@ -66,6 +66,8 @@
     "db:bootstrap-admin": "bun --env-file=.env apps/api/src/cli/bootstrap-admin.ts",
     "db:generate": "bun --filter @neotamia/ntauth-database db:generate",
     "db:migrate": "bun --env-file=.env packages/database/src/migrate.ts",
+    "db:reset-mfa": "bun --env-file=.env packages/database/src/reset-mfa-cli.ts",
+    "db:seed:ntscout": "bun --env-file=.env packages/database/src/seed-ntscout.ts",
     "deps:check": "bun tooling/check-duplicates.ts",
     "dev": "nook-run --runner -- bun --env-file=.env turbo run dev dev:types --filter='./apps/*' --env-mode=loose",
     "env:init": "bun tooling/init-env.ts",
