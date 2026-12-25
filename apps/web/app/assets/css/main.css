@@ -179,6 +179,9 @@ a {
  */
 @layer components {
   .data-table {
+    /* Contains the absolutely positioned sr-only labels of the header cells: otherwise they escape
+       the horizontal scroller and widen the whole page on small screens. */
+    position: relative;
     width: 100%;
     border-collapse: collapse;
     font-size: 0.875rem;

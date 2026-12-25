@@ -3,6 +3,7 @@
 import { createApiClient } from "@neotamia/ntauth-api-client";
 import { ApiError, toApiError } from "~/lib/api-error";
 import type { ApiResult, ContractApi, ContractV1 } from "~/lib/api/contract";
+import { repairPolicyDocuments } from "~/lib/api/repair";
 
 export function apiBaseUrl(): string {
   const config = useRuntimeConfig();
@@ -28,7 +29,9 @@ export function useApi() {
     } catch {
       throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
     }
-    if (!result.error) return result.data as T;
+    if (!result.error) return repairPolicyDocuments(result.data as T);
+    // Eden reports a fetch that never got a response as status 503 without `response`.
+    if (!result.response) throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
     const error = toApiError(result.error.status, result.error.value, result.response?.headers);
     const back = encodeURIComponent(route.fullPath);
     if (error.code === "AUTHENTICATION_REQUIRED") await navigateTo(`/sign-in?redirect=${back}`);

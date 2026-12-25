@@ -32,10 +32,37 @@
           : problemMessage(failure.value.code)
   );
   const icon = computed(() => ({ forbidden: Lock, "not-found": SearchX, error: CircleAlert })[kind.value]);
+
+  // A page rendered on the server cannot open the step-up dialog: once in the browser, ask for the
+  // code and retry, as `useApi().call` does for client-side calls.
+  const stepUp = useStepUp();
+  const needsElevation = computed(() => failure.value.code === "MFA_CHALLENGE_REQUIRED");
+  async function elevateAndRetry() {
+    if (await stepUp.request()) await props.retry?.();
+  }
+  onMounted(() => {
+    if (needsElevation.value && props.retry) void elevateAndRetry();
+  });
 </script>
 
 <template>
-  <div :class="compact ? 'py-6' : 'rounded-xl border border-line bg-surface px-5 py-10'" role="alert">
+  <div
+    v-if="needsElevation"
+    :class="compact ? 'py-6' : 'rounded-xl border border-line bg-surface px-5 py-10'"
+    role="status"
+  >
+    <div class="mx-auto flex max-w-md flex-col items-center text-center">
+      <div class="mb-3 flex size-10 items-center justify-center rounded-full bg-accent-soft text-accent-ink">
+        <Lock class="size-5" aria-hidden="true" />
+      </div>
+      <p class="text-sm font-semibold text-ink">Mode administrateur requis</p>
+      <p class="mt-1 text-sm leading-6 text-ink-muted">
+        Confirmez votre identité avec votre code de double authentification pour afficher cette page.
+      </p>
+      <UiButton v-if="retry" class="mt-4" @click="elevateAndRetry">Confirmer mon identité</UiButton>
+    </div>
+  </div>
+  <div v-else :class="compact ? 'py-6' : 'rounded-xl border border-line bg-surface px-5 py-10'" role="alert">
     <div class="mx-auto flex max-w-md flex-col items-center text-center">
       <div class="mb-3 flex size-10 items-center justify-center rounded-full bg-surface-2 text-ink-muted">
         <component :is="icon" class="size-5" aria-hidden="true" />

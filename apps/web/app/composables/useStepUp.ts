@@ -1,6 +1,9 @@
 // Global MFA step-up (spec 5.3): `request()` opens the dialog and resolves true once the session
-// is elevated, false if the user cancels. The dialog itself is components/StepUpDialog.vue.
-let pending: ((elevated: boolean) => void) | undefined;
+// is elevated, false if the user cancels. Concurrent requests (several calls answered 403
+// MFA_CHALLENGE_REQUIRED at once) share the same dialog and the same outcome, so each call is
+// replayed once. The dialog itself is components/StepUpDialog.vue.
+let pending: Promise<boolean> | undefined;
+let resolvePending: ((elevated: boolean) => void) | undefined;
 
 export function useStepUp() {
   const open = useState("ntauth.step-up.open", () => false);
@@ -10,17 +13,20 @@ export function useStepUp() {
     open,
     elevatedUntil,
     request(): Promise<boolean> {
-      pending?.(false);
+      if (pending) return pending;
       open.value = true;
-      return new Promise(resolve => {
-        pending = resolve;
+      pending = new Promise(resolve => {
+        resolvePending = resolve;
       });
+      return pending;
     },
     settle(elevated: boolean, until?: Date | string): void {
       if (elevated && until) elevatedUntil.value = new Date(until).toISOString();
       open.value = false;
-      pending?.(elevated);
+      const resolve = resolvePending;
       pending = undefined;
+      resolvePending = undefined;
+      resolve?.(elevated);
     },
   };
 }

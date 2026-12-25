@@ -33,12 +33,11 @@
   onBeforeUnmount(() => clearTimeout(expiryTimer));
 
   const enrolled = computed(() => status.data.value?.state === "verified");
-  watch(
-    () => status.data.value,
-    value => {
-      if (value && value.state !== "verified" && step.value === "idle") step.value = "password";
-    },
-    { immediate: true }
+  // Derived, not watched: server and client must render the same step for a not enrolled account.
+  const askPassword = computed(
+    () =>
+      step.value === "password" ||
+      (step.value === "idle" && Boolean(status.data.value) && status.data.value?.state !== "verified")
   );
 
   function forgetSecret() {
@@ -163,7 +162,7 @@
             </template>
           </UiAlert>
         </div>
-        <div v-if="step !== 'password'" class="mt-5 border-t border-line pt-5">
+        <div v-if="!askPassword" class="mt-5 border-t border-line pt-5">
           <p class="text-sm text-ink-muted">
             Nouveau téléphone ? Remplacez l'appareil : l'ancien reste actif tant que le nouveau n'est pas confirmé.
           </p>
@@ -172,7 +171,7 @@
       </AppSection>
 
       <AppSection
-        v-if="step === 'password'"
+        v-if="askPassword"
         :title="enrolled ? 'Remplacer l\'appareil' : 'Activer la double authentification'"
         :description="
           enrolled

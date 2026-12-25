@@ -45,9 +45,11 @@
 </script>
 
 <template>
+  <!-- asChild: the child element (a link) takes the button styles; it must stay the only child. -->
+  <Primitive v-if="asChild" as-child :class="classes"><slot /></Primitive>
   <Primitive
+    v-else
     :as="as"
-    :as-child="asChild"
     :class="classes"
     :disabled="as === 'button' ? disabled || loading : undefined"
     :aria-disabled="as !== 'button' && disabled ? 'true' : undefined"

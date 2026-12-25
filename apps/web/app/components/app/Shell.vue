@@ -61,7 +61,7 @@
         </UiButton>
         <AppBrandMark to="/account" />
         <div class="ml-auto flex items-center gap-2">
-          <AppElevationBadge class="hidden sm:inline-flex" />
+          <div class="hidden sm:block"><AppElevationBadge /></div>
           <UiMenu v-if="me" :items="menu">
             <button
               type="button"
@@ -91,7 +91,7 @@
         </div>
       </aside>
       <main id="main" class="min-w-0 flex-1 py-6 sm:py-8">
-        <AppElevationBadge class="mb-4 sm:hidden" />
+        <div class="mb-4 empty:hidden sm:hidden"><AppElevationBadge /></div>
         <UiAlert v-if="needsMfa" tone="warning" title="Double authentification obligatoire" class="mb-6">
           Les administrateurs de la plateforme doivent activer la double authentification avant toute action
           d'administration.

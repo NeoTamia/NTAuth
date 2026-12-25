@@ -43,14 +43,20 @@ export function useCursorList<Item, Filters extends Record<string, string>>(
     { watch: [() => route.query] }
   );
 
-  watch(
-    () => state.data.value,
-    value => {
-      items.value = value?.items ? [...value.items] : [];
-      nextCursor.value = value?.nextCursor ?? null;
-    },
-    { immediate: true }
-  );
+  // `items` must hold the first page before the server renders: a watcher never runs during server
+  // rendering, which would render the empty state there and the table after hydration.
+  function sync() {
+    items.value = state.data.value?.items ? [...state.data.value.items] : [];
+    nextCursor.value = state.data.value?.nextCursor ?? null;
+  }
+  sync();
+  if (import.meta.server) {
+    onServerPrefetch(async () => {
+      await state;
+      sync();
+    });
+  }
+  watch(() => state.data.value, sync);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   function pushFilters() {
