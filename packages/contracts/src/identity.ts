@@ -78,8 +78,11 @@ export const MfaEnrollmentStartedSchema = Type.Object(
 );
 export const MfaCodeSchema = Type.Object({ code: TotpCodeSchema }, { additionalProperties: false });
 export const MfaElevationSchema = Type.Object({ elevatedUntil: DateTimeSchema }, { additionalProperties: false });
+/** `DELETE /users/:userId/mfa` (lot L1, additive). */
+export const MfaResetParamsSchema = Type.Object({ userId: UserIdSchema }, { additionalProperties: false });
 
 export type Me = StaticDecode<typeof MeSchema>;
 export type UpdateMe = Static<typeof UpdateMeSchema>;
 export type MfaStatus = StaticDecode<typeof MfaStatusSchema>;
 export type MfaEnrollmentStarted = StaticDecode<typeof MfaEnrollmentStartedSchema>;
+export type MfaElevation = StaticDecode<typeof MfaElevationSchema>;
