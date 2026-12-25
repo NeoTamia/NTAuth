@@ -81,15 +81,13 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
   a logout whose hint does not match the browser session shows Better Auth's confirmation page, which
   cannot be confirmed; no session is ended (safe).
 
-## Until L2 and L3 land
+## Since the merge
 
-`getActiveMembership`, `listEligibleOrganizations` and `hasActiveServiceGrant` are consumed through
-`MembershipDirectory` (default: the frozen repositories). The tests replace them with the socle's
-`createMembershipDirectoryDouble` through `oauthBindingOf(auth).useDirectory(...)`; real rows
-(organizations, memberships) still back the foreign keys. After the merge, the integration tests can
-drop the double.
+The membership and grant checks call `getActiveMembership`, `listEligibleOrganizations` and
+`hasActiveServiceGrant` directly; the `MembershipDirectory` seam and its test double are gone and the
+integration tests write real memberships and grants (`docs/v2/integration.md`).
 
-## Requests to the integrator
+## Requests to the integrator (all done, see docs/v2/integration.md)
 
 1. `runtime.ts`: pass `createNTAuthAccessTokenVerifier({ db, issuer: env.authBaseUrl, clock })`
    (exported by `auth/oauth`) as `accessTokenVerifier`, or reuse `oauthBindingOf(auth).runtime.verifier`

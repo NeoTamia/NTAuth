@@ -154,12 +154,11 @@ utilitaire de test commun le demande.
 | `bootstrapPlatformAdmin(db, { email, name, passwordHash })`      | `packages/database/src/bootstrap-admin.ts`                | L1              | CLI `db:bootstrap-admin`  |
 | `session.mfa_verified_until`                                     | schéma                                                    | L1 (écriture)   | gardes du socle (lecture) |
 
-Doubles de test : `createMembershipDirectoryDouble` et `createRecordingIamInvalidation`
-(`@neotamia/ntauth-database/test-support`), `createTestAccessTokens(issuer)` qui signe et vérifie des
-access tokens ES256 de test (`apps/api/tests/support/access-token.ts`). Supports d'intégration de
-l'API : `createTestRuntime`, `createUserWithPassword`, `signIn`, `browser`
-(`apps/api/tests/support/`). Le branchement du vérificateur réel de L4 dans L3 se fait à la fusion,
-dans `runtime.ts`, par l'intégrateur.
+Doubles de test : `createRecordingIamInvalidation` (`@neotamia/ntauth-database/test-support`) et
+`createTestAccessTokens(issuer)` qui signe et vérifie des access tokens ES256 de test
+(`apps/api/tests/support/access-token.ts`). Supports d'intégration de l'API : `createTestRuntime`,
+`createUserWithPassword`, `signIn`, `browser` (`apps/api/tests/support/`). Depuis l'intégration, le
+runtime utilise le vérificateur réel de L4 et L4 lit les dépôts de L2 et L3 (aucune doublure).
 
 ### Web
 
@@ -259,10 +258,7 @@ dans `runtime.ts`, par l'intégrateur.
     (`apps/api/tests/support/e2e-seed.ts`).
 18. CI : les workflows se déclenchent aussi sur `rewrite/v2` ; nouvelles variables `TEST_REDIS_URL`.
 
-## 8. Reste à faire pour la phase d'intégration (6.4)
+## 8. Phase d'intégration (6.4)
 
-- `compose.production.yaml`, `deploy/README.md` et `deploy/production.env.example` sont encore
-  ceux du template : ajouter Redis, le worker, les secrets fichiers (`BETTER_AUTH_SECRETS_FILE`,
-  `DATA_ENCRYPTION_KEYS_FILE`, `REDIS_URL_FILE`) et le reverse proxy (SEC-33).
-- Brancher le vérificateur réel de L4 dans `runtime.ts` (aujourd'hui `rejectingAccessTokenVerifier`).
-- Procédure opérateur de rotation des secrets dans `docs/operations/` (SEC-15).
+Faite le 2026-12-25 : voir [`integration.md`](./integration.md) (branchements, décisions, commandes de
+test dont la stack Nook en HTTPS, tickets ouverts) et [`docs/operations/`](../operations/README.md).
