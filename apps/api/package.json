@@ -14,7 +14,6 @@
     "dev:types": "bun build src/index.ts --outdir dist --target bun --dts --watch --no-clear-screen",
     "start": "bun dist/index.js",
     "test:coverage": "bun test --coverage tests/unit tests/integration",
-    "test:integration": "bun test tests/integration",
     "test:unit": "bun test tests/unit",
     "typecheck": "bun check"
   },

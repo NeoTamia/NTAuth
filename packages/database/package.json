@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./repositories/*": "./src/repositories/*/index.ts",
     "./test-support": "./src/test-support.ts"
   },
   "scripts": {
@@ -13,15 +14,18 @@
     "db:migrate": "bun src/migrate.ts",
     "test:coverage": "bun test --coverage tests/integration",
     "test:integration": "bun test tests/integration",
+    "test:unit": "bun test tests/unit",
     "typecheck": "bun check"
   },
   "dependencies": {
     "@neotamia/ntauth-contracts": "workspace:*",
+    "@neotamia/permissions": "workspace:*",
     "drizzle-orm": "catalog:",
     "postgres": "catalog:"
   },
   "devDependencies": {
     "@neotamia/ntauth-config": "workspace:*",
+    "@neotamia/ntauth-test-utils": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:"
