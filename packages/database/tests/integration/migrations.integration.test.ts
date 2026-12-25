@@ -23,15 +23,18 @@ async function publicTables(sql: postgres.Sql): Promise<string[]> {
   return rows.map(row => row.tablename).toSorted();
 }
 
+// CREATE and DROP DATABASE can outlast the default 5 s hook timeout on a loaded machine.
+const databaseHookTimeoutMs = 30_000;
+
 beforeAll(async () => {
   admin = postgres(base.href, { max: 1, onnotice: () => {} });
   await admin.unsafe(`create database "${name}"`);
-});
+}, databaseHookTimeoutMs);
 
 afterAll(async () => {
   await admin.unsafe(`drop database if exists "${name}" with (force)`);
   await admin.end();
-});
+}, databaseHookTimeoutMs);
 
 describe("SEC-10 migrations", () => {
   test("SEC-10 every migration has its snapshot and an operator down.sql", () => {
