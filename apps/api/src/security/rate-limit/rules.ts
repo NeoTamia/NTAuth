@@ -9,8 +9,11 @@ import type { RateLimitInput, RateLimitRule } from "./types";
 
 const MINUTE = 60;
 const QUARTER_HOUR = 15 * MINUTE;
-/** Bodies larger than this are not parsed for a subject (they fall in the per-IP "none" bucket). */
-const MAX_INSPECTED_BODY_BYTES = 16 * 1024;
+/**
+ * Largest body a subject is read from. Larger bodies on these routes are refused with 413 before
+ * the rules run (`maxBodyBytes`, V2-08): a padded body cannot fall back to a per-IP bucket.
+ */
+export const MAX_INSPECTED_BODY_BYTES = 16 * 1024;
 const SESSION_COOKIES = new Set(["__Secure-better-auth.session_token", "better-auth.session_token"]);
 
 /** JSON or form fields of the request, read from a clone so the route still gets the body. */
@@ -77,10 +80,12 @@ const rule = (
   limit: number,
   windowSeconds: number,
   subject: RateLimitRule["subject"],
-  options: { lockout?: boolean } = {}
+  options: { lockout?: boolean; maxBodyBytes?: number } = {}
 ): RateLimitRule => ({ id, methods, path, limit, windowSeconds, subject, ...options });
 /** Rules keyed by one account or one credential: crossing them is audited (`rate_limit.locked`). */
 const LOCKOUT = { lockout: true } as const;
+/** Rules whose subject is a body field. */
+const BODY = { maxBodyBytes: MAX_INSPECTED_BODY_BYTES } as const;
 
 const POST = ["POST"] as const;
 const SIGN_IN = "/api/auth/sign-in/email";
@@ -92,7 +97,10 @@ const OAUTH_INTERACTION_PATHS =
 export const RATE_LIMIT_RULES: readonly RateLimitRule[] = Object.freeze([
   // Sign-in (P2). Keyed by email and IP together: an attacker elsewhere cannot lock a victim out,
   // and the lockout rule stops a burst from one place for 15 minutes (SEC-28: the 11th try fails).
-  rule("auth_sign_in", POST, SIGN_IN, 10, MINUTE, byBodyField(["email"], { normalize: true, withIp: true }), LOCKOUT),
+  rule("auth_sign_in", POST, SIGN_IN, 10, MINUTE, byBodyField(["email"], { normalize: true, withIp: true }), {
+    ...LOCKOUT,
+    ...BODY,
+  }),
   rule(
     "auth_sign_in_lockout",
     POST,
@@ -100,7 +108,7 @@ export const RATE_LIMIT_RULES: readonly RateLimitRule[] = Object.freeze([
     20,
     QUARTER_HOUR,
     byBodyField(["email"], { normalize: true, withIp: true }),
-    LOCKOUT
+    { ...LOCKOUT, ...BODY }
   ),
   rule("auth_sign_in_ip", POST, SIGN_IN, 60, MINUTE, byIp),
 
@@ -111,10 +119,14 @@ export const RATE_LIMIT_RULES: readonly RateLimitRule[] = Object.freeze([
     "/api/v1/password/forgot",
     5,
     QUARTER_HOUR,
-    byBodyField(["email"], { normalize: true })
+    byBodyField(["email"], { normalize: true }),
+    BODY
   ),
   rule("password_forgot_ip", POST, "/api/v1/password/forgot", 20, QUARTER_HOUR, byIp),
-  rule("password_reset", POST, "/api/v1/password/reset", 5, QUARTER_HOUR, byBodyField(["token"]), LOCKOUT),
+  rule("password_reset", POST, "/api/v1/password/reset", 5, QUARTER_HOUR, byBodyField(["token"]), {
+    ...LOCKOUT,
+    ...BODY,
+  }),
   rule("password_reset_ip", POST, "/api/v1/password/reset", 20, QUARTER_HOUR, byIp),
   rule("password_change", POST, "/api/v1/password/change", 10, QUARTER_HOUR, bySession),
 
@@ -124,14 +136,20 @@ export const RATE_LIMIT_RULES: readonly RateLimitRule[] = Object.freeze([
   rule("mfa_enrollment", POST, "/api/v1/mfa/enrollment", 10, QUARTER_HOUR, bySession),
 
   // Invitations (SEC-25, lot L2 routes): by token hash and by IP.
-  rule("invitation_preview", POST, "/api/v1/invitations/preview", 20, QUARTER_HOUR, byBodyField(["token"])),
-  rule("invitation_accept", POST, "/api/v1/invitations/accept", 5, QUARTER_HOUR, byBodyField(["token"]), LOCKOUT),
+  rule("invitation_preview", POST, "/api/v1/invitations/preview", 20, QUARTER_HOUR, byBodyField(["token"]), BODY),
+  rule("invitation_accept", POST, "/api/v1/invitations/accept", 5, QUARTER_HOUR, byBodyField(["token"]), {
+    ...LOCKOUT,
+    ...BODY,
+  }),
   rule("invitation_ip", POST, INVITATION_TOKEN_PATHS, 30, 5 * MINUTE, byIp),
 
   // OAuth (SEC-09, lot L4 routes). authorize: per IP only. token: per presented code or refresh
   // token (10/min), plus a high per-IP ceiling for NATs and the NTScout BFF.
   rule("oauth_authorize_ip", ["GET", "HEAD"], "/api/auth/oauth2/authorize", 60, MINUTE, byIp),
-  rule("oauth_token", POST, "/api/auth/oauth2/token", 10, MINUTE, byBodyField(["refresh_token", "code"]), LOCKOUT),
+  rule("oauth_token", POST, "/api/auth/oauth2/token", 10, MINUTE, byBodyField(["refresh_token", "code"]), {
+    ...LOCKOUT,
+    ...BODY,
+  }),
   rule("oauth_token_ip", POST, "/api/auth/oauth2/token", 600, MINUTE, byIp),
   rule("oauth_interaction_ip", POST, OAUTH_INTERACTION_PATHS, 120, MINUTE, byIp),
   rule("oauth_revoke_ip", POST, "/api/auth/oauth2/revoke", 600, MINUTE, byIp),

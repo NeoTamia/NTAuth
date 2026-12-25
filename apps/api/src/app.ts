@@ -6,6 +6,7 @@ import { DomainError, isDenialAudited, recordAudit } from "@neotamia/ntauth-data
 import { Elysia, setupTypebox } from "elysia";
 import { version } from "../package.json";
 import { CORE_AUTH_PATHS, createAuthPathMatcher, type AuthPathRule } from "./auth/paths";
+import { exceedsBodyLimit, MAX_REQUEST_BODY_BYTES, routeBodyLimit } from "./http/body-limits";
 import { checkCsrf } from "./http/csrf";
 import { problemFromError, problemOf } from "./http/problem";
 import { beginRequest, requestContext, requestIdOf } from "./http/request-context";
@@ -109,7 +110,12 @@ export function createApp(deps: AppDependencies) {
   return (
     // `strictPath`: `/x/` is not `/x` (V2-01). Without it the router answers a trailing slash with
     // the handler of the canonical path, while the rules below compare the exact path.
-    new Elysia({ name: "ntauth.api", strictPath: true })
+    new Elysia({
+      name: "ntauth.api",
+      strictPath: true,
+      // V2-NV1: Bun answers 413 above this, chunked bodies included, before any hook buffers them.
+      serve: { maxRequestBodySize: MAX_REQUEST_BODY_BYTES },
+    })
       .onRequest(async ({ request, set, server }) => {
         const pathname = requestPath(request);
         const peer = deps.peerAddress?.(request) ?? server?.requestIP(request)?.address;
@@ -126,6 +132,16 @@ export function createApp(deps: AppDependencies) {
 
         const csrf = checkCsrf(request, pathname, trustedOrigins);
         if (csrf !== "allowed") return problemOf(requestId, csrf);
+
+        // Before the rate limiter reads a body (V2-NV1), and at the size it reads a subject from (V2-08).
+        const bodyLimit = Math.min(
+          routeBodyLimit(pathname),
+          deps.rateLimiter.maxBodyBytes({ request, pathname }) ?? Number.POSITIVE_INFINITY
+        );
+        // PARSE_ERROR: a dedicated 413 code would repeat in every route of the App type (about 50 KB).
+        if (await exceedsBodyLimit(request, bodyLimit)) {
+          return problemOf(requestId, "PARSE_ERROR", { detail: "Request body too large" });
+        }
 
         const rejection = await deps.rateLimiter.check({ request, pathname, ip });
         if (rejection) {

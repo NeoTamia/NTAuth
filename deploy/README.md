@@ -25,6 +25,13 @@ HSTS et retire `Server`. L'API ne lit `X-Forwarded-For` que depuis l'adresse du 
 (`TRUSTED_PROXY_CIDRS=10.89.0.2/32`, SEC-32). L'issuer vaut `https://$NTAUTH_DOMAIN/api/auth`
 quelle que soit la requête (SEC-01).
 
+Taille des bodies (V2-NV1) : Caddy coupe tout body au-delà de 1 Mio (`request_body max_size`, `413`),
+y compris un body chunked ou HTTP/2 sans longueur, que Caddy transmettrait sinon tel quel ; Nuxt
+derrière le catch-all ne reçoit donc jamais plus. L'API a le même plafond (`maxRequestBodySize`), puis
+une limite par route avant tout rate limit : 16 Kio pour les routes dont le sujet est lu dans le body
+(connexion, mot de passe oublié, reset, invitations, `oauth2/token`), 256 Kio pour les policies,
+64 Kio ailleurs. Au-delà, l'API répond `400 PARSE_ERROR` (« Request body too large »).
+
 ## Premier déploiement
 
 1. `cp deploy/production.env.example deploy/production.env`, renseigner les digests, le domaine,

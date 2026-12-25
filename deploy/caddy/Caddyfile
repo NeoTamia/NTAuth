@@ -5,7 +5,9 @@
 # - /metrics, /health and /ready are internal (Prometheus scrapes api:8080 and worker:8081 on the
 #   Compose networks): refused here whatever the path prefix;
 # - X-Forwarded-For, -Proto and -Host are overwritten with what Caddy saw, never passed through;
-#   the API trusts them only from this container (TRUSTED_PROXY_CIDRS, SEC-32).
+#   the API trusts them only from this container (TRUSTED_PROXY_CIDRS, SEC-32);
+# - request bodies stop at 1 MiB for every route, Nuxt included, chunked or HTTP/2 bodies without a
+#   length too (413): the API's own ceiling, so neither upstream buffers more (V2-NV1).
 # CADDY_TLS is either the ACME account email (production) or `internal` (Caddy's local CA, smoke
 # tests). Caddy is the edge: it trusts no incoming X-Forwarded-* header.
 {
@@ -23,6 +25,10 @@
 {$NTAUTH_DOMAIN} {
 	tls {$CADDY_TLS}
 	encode zstd gzip
+
+	request_body {
+		max_size 1MiB
+	}
 
 	header {
 		Strict-Transport-Security "max-age=63072000; includeSubDomains"

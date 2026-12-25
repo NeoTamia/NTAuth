@@ -11,13 +11,15 @@ export interface RateLimitRejection {
 export interface RateLimiter {
   /** Counts the request against every matching rule; returns the first exceeded one. */
   check(input: RateLimitInput): Promise<RateLimitRejection | undefined>;
+  /** Smallest `maxBodyBytes` of the rules matching the request, even with rate limits disabled. */
+  maxBodyBytes(input: Pick<RateLimitInput, "request" | "pathname">): number | undefined;
 }
 
 function sha256(value: string): string {
   return new Bun.CryptoHasher("sha256").update(value).digest("hex");
 }
 
-function matches(rule: RateLimitRule, input: RateLimitInput): boolean {
+function matches(rule: RateLimitRule, input: Pick<RateLimitInput, "request" | "pathname">): boolean {
   if (!rule.methods.includes(input.request.method)) return false;
   return typeof rule.path === "string" ? rule.path === input.pathname : rule.path.test(input.pathname);
 }
@@ -30,6 +32,14 @@ export function createRateLimiter(options: {
 }): RateLimiter {
   const rules = options.rules.map(rule => ({ ...rule, ...options.overrides?.[rule.id] }));
   return {
+    maxBodyBytes(input) {
+      let limit: number | undefined;
+      for (const rule of rules) {
+        if (rule.maxBodyBytes !== undefined && matches(rule, input))
+          limit = Math.min(limit ?? Infinity, rule.maxBodyBytes);
+      }
+      return limit;
+    },
     async check(input) {
       if (!options.enabled) return undefined;
       for (const rule of rules) {
