@@ -5,7 +5,7 @@
 import { statSync } from "node:fs";
 
 const FILE = "apps/api/dist/app.d.ts";
-// Measured at 290 KB after NTAUTH-139 (866 KB before). The margin covers the routes still planned;
+// Measured at 289,781 bytes after NTAUTH-139 (866,149 before). The margin covers the routes planned;
 // raise it only with the measure that justifies it, and never near the 1 MB limit.
 const MAX_BYTES = 400 * 1024;
 
@@ -17,7 +17,7 @@ try {
   process.exit(1);
 }
 
-const kb = (bytes: number) => `${Math.round(bytes / 1024)} KB`;
+const kb = (bytes: number) => `${Math.round(bytes / 1024)} KiB`;
 if (size > MAX_BYTES) {
   console.error(
     `${FILE} is ${kb(size)}, above its budget of ${kb(MAX_BYTES)}. ` +
