@@ -131,6 +131,7 @@
 
     <p class="mt-4 text-[0.8125rem] leading-5 text-ink-muted">
       Votre accord est mémorisé pour {{ context.client.name }} dans cette organisation : il ne vous sera plus demandé.
+      Vous pourrez le retirer à tout moment depuis « Applications connectées », dans votre compte.
     </p>
 
     <UiAlert v-if="error" tone="danger" live="alert" class="mt-4">{{ error }}</UiAlert>

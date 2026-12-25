@@ -17,6 +17,7 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
 | `auth/oauth/verifier.ts`                   | the real `AccessTokenVerifier` (SEC-01, SEC-14)                                                                                                                                                           |
 | `auth/oauth/redirect-uris.ts`              | redirect URI policy of SEC-34: https, http on loopback hosts only                                                                                                                                         |
 | `auth/oauth/clients.ts`, `signing-keys.ts` | `/api/v1/oauth-clients` and `/api/v1/oauth/signing-keys` services                                                                                                                                         |
+| `auth/oauth/consents.ts`                   | the user's own consents: listing and revocation (decision 16)                                                                                                                                             |
 | `routes/oauth/index.ts`                    | spec 5.2 endpoints, administration, root discovery routes                                                                                                                                                 |
 
 ## Decisions
@@ -51,7 +52,7 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
      administrator's `POST /api/v1/users/:userId/sessions/revoke`; a password change (the families
      issued in the current session included, only its session-bound tokens stay) or reset; a
      suspended or removed membership and a suspended organization (`revokeOrganizationTokens`); a
-     disabled client. The issuance checks of decision 2 still run at every refresh, so a revoked
+     disabled client; the user's revocation of the consent (decision 16). The issuance checks of decision 2 still run at every refresh, so a revoked
      service grant, a lost membership or an inactive user also refuse the next refresh
      (`invalid_grant`) whether or not a row was revoked.
    - **Access tokens**: `sid` names the session while it lives and is absent from a token refreshed
@@ -61,9 +62,9 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
      one SQL query: an offline access token survives sign-out and dies with its family at once.
      `oauth_token_revocations.session_id` is nullable (migration
      `20261225104631_offline_revocations`) for the `jti` of a token without `sid`.
-   - **Not available**: a user-facing revocation of a consent or of an application grant (no route in
-     spec 5, no Better Auth consent endpoint in the whitelist). Today the RP revokes through RFC 7009
-     and an administrator through the user routes above.
+   - **User-facing revocation**: since NTAUTH-138 the user lists and revokes their consents
+     (decision 16), without contacting an administrator. Better Auth's own consent endpoints stay
+     outside the whitelist.
 4. **`requireOpenId: true`.** Every authorization is OIDC, so every access token is a JWT that goes
    through the claims checks; no opaque token can be minted without them.
 5. **D10 on the server.** With exactly one eligible organization (and no conflicting
@@ -113,7 +114,9 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
     `user.auth_generation`, which holds the user row lock until it commits. The token before-hook
     reads the generation; the after-hook reads it again with `FOR SHARE`, so it waits for a revocation
     in flight. A change revokes the successor and the access token minted with it, audits
-    `oauth.token.denied` and answers `400 invalid_grant`. A revocation that locks the row after that
+    `oauth.token.denied` and answers `400 invalid_grant`. Since NTAUTH-138 a code exchange compares
+    the generation of the code's user the same way, so a revocation that overlaps it (a consent
+    revocation in particular) also drops what it minted. A revocation that locks the row after that
     read starts its UPDATE after the successor was committed and revokes it itself. An organization
     suspension (all members) relies on the status checks of the next refresh and of the claims.
 15. **Disabling a client (V2-12).** The disabling updates the client row first, then revokes every
@@ -122,6 +125,50 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
     disabled client. The token after-hook reads `oauth_client.disabled` with `FOR SHARE` and drops
     what it minted if a disabling committed meanwhile (`400 invalid_client`). A session-bound access
     token is valid again after a re-enable, for what is left of its 15 minutes.
+
+16. **The user's own consents (NTAUTH-138).** Two Session routes, declared in `routes/oauth`:
+    - `GET /api/v1/me/oauth-consents` (`OAuthConsentPageSchema`, `nextCursor` always null, at most
+      500 entries): one entry per `oauth_consent` row of the user, that is per (client,
+      organization) (D9), with the public client card, the organization, the consented scopes, the
+      consent date and `lastUsedAt`. The last use is the newest `oauth.token.issued` or
+      `oauth.token.refreshed` success of the triplet since the consent, read from `audit_events`
+      through the actor index: no new column. It depends on the audit write (best effort on the
+      protocol endpoints) and on its retention (365 days); `null` means "not used since the
+      consent".
+    - `DELETE /api/v1/me/oauth-consents/:consentId` (`204`): in one transaction, bumps
+      `user.auth_generation` first (decision 14), deletes the consent (`id` and `user_id` together,
+      so another user's consent or an unknown one is `404 NOT_FOUND`, the same answer, and nothing
+      changes), deletes every refresh token row of the (user, client, organization), revokes its
+      stored access tokens, writes a `jti` revocation for every live JWT access token of the triplet
+      and audits `oauth.consent.revoked` (actor the user, `resourceId` the client, organization,
+      service, `revokedRefreshFamilies`, `revokedAccessTokens`).
+    - **Refresh rows deleted, not marked revoked**: Better Auth treats a revoked refresh token
+      presented again as a replay and deletes every family of the (client, user) pair. Marking them
+      revoked would let the RP's next refresh end the consents of the user's other organizations;
+      an unknown token is a plain `invalid_grant` (`oauth.token.denied`, no
+      `oauth.refresh.replay_detected`).
+    - **JWT access tokens**: they are not stored, so the token after-hook indexes every minted
+      access token in Redis per triplet (`ntauth:oauth:grant-tokens:<user>:<client>:<organization>`,
+      sorted by `exp`, expired entries pruned at each insertion, key TTL 16 min). The entry is written
+      before the generation check, so a revocation that does not make the request fail finds it. A
+      session-bound token and an offline token whose session still lives would otherwise survive
+      their 15 minutes: the verifier accepts them through `sid`.
+    - **Issuance check**: the claims extension (decision 2) refuses with `invalid_grant` a code
+      exchange or a refresh when the client asks for consent (`skip_consent` not true) and the
+      user has no consent for the organization. A code issued before the revocation is therefore
+      never exchanged after it, and a re-authorization shows the consent page again.
+    - **Races** (`consent-race.integration.test.ts`): revocation between Better Auth's two rotation
+      statements, revocation still uncommitted when the rotation ends, code exchange overlapping an
+      uncommitted revocation: every case answers `400 invalid_grant` and leaves no live family.
+    - **Guards**: `requireSession`, CSRF of `/api/v1` (Origin and JSON, DELETE without body),
+      `oauth_consents_ip` (120 / 60 s per IP on both routes), refusals `401` and `404` not audited
+      (SEC-27 audits `403` only). No error schema is declared (`docs/v2/app-type.md`): the web reads
+      `404` through `toApiError`. `apps/api/dist/app.d.ts`: 289 781 o before, 292 675 o after.
+    - **Limits**: a client with `skip_consent` gets no consent row from Better Auth, so it is neither
+      listed nor revocable by the user (none today: NTScout asks for consent, D9). With Redis
+      unavailable, the revocation still deletes the consent and the families, but the JWT access
+      tokens it could not read live on until they expire (15 min at most), like the code replay of
+      decision 9; tokens issued before this index existed are in the same case.
 
 ## Deviations from the spec
 
@@ -164,16 +211,20 @@ integration tests write real memberships and grants (`docs/v2/integration.md`).
 
 ## Tests (`apps/api/tests/integration/oauth/`)
 
-| File                 | Covers                                                                                                                                                                                                                                        |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `flow`               | P7 end to end, D9, D10, SEC-06, SEC-22, SEC-24, userinfo, revocation, logout, audit, SEC-27, SEC-31; `offline_access` after sign-out, session revocation and expiry, without `offline_access`, narrowed refresh, the events that end a family |
-| `protocol`           | 8.2 negatives, SEC-21 (lifetimes, PKCE, exact redirect URI, scopes, resources, hashed storage)                                                                                                                                                |
-| `discovery`          | 8.2 discovery, JWKS, SEC-17 generated whitelist, SEC-35 caching                                                                                                                                                                               |
-| `issuer`             | SEC-01 on a real listener with a foreign `Host` and scheme, static check                                                                                                                                                                      |
-| `internals-contract` | SEC-13 formats, hook journal, request hash, static check                                                                                                                                                                                      |
-| `verifier`           | SEC-14 one query, forged tokens, revocation, token without `sid`; SEC-19 claim set                                                                                                                                                            |
-| `admin`              | SEC-26 guards, SEC-34 clients (loopback `http` client end to end), P1 seed shape, SEC-35 and P9 keys                                                                                                                                          |
-| `secret-rotation`    | SEC-15 Better Auth secrets                                                                                                                                                                                                                    |
+| File                 | Covers                                                                                                                                                                                                                                         |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `flow`               | P7 end to end, D9, D10, SEC-06, SEC-22, SEC-24, userinfo, revocation, logout, audit, SEC-27, SEC-31; `offline_access` after sign-out, session revocation and expiry, without `offline_access`, narrowed refresh, the events that end a family  |
+| `protocol`           | 8.2 negatives, SEC-21 (lifetimes, PKCE, exact redirect URI, scopes, resources, hashed storage)                                                                                                                                                 |
+| `discovery`          | 8.2 discovery, JWKS, SEC-17 generated whitelist, SEC-35 caching                                                                                                                                                                                |
+| `issuer`             | SEC-01 on a real listener with a foreign `Host` and scheme, static check                                                                                                                                                                       |
+| `internals-contract` | SEC-13 formats, hook journal, request hash, static check                                                                                                                                                                                       |
+| `verifier`           | SEC-14 one query, forged tokens, revocation, token without `sid`; SEC-19 claim set                                                                                                                                                             |
+| `admin`              | SEC-26 guards, SEC-34 clients (loopback `http` client end to end), P1 seed shape, SEC-35 and P9 keys                                                                                                                                           |
+| `secret-rotation`    | SEC-15 Better Auth secrets                                                                                                                                                                                                                     |
+| `consents`           | NTAUTH-138: listing, isolation between users (`404`), revocation of the triplet (refresh, userinfo, `effective-policies`), other organization untouched, `offline_access` after sign-out, session-bound token, code issued before, CSRF, limit |
+| `consent-race`       | NTAUTH-138 with V2-04: revocation between the rotation statements, revocation in flight, code exchange in flight                                                                                                                               |
 
 Unit: `apps/api/tests/unit/redirect-uris.test.ts` (SEC-34 accepted and refused URIs). E2E:
-`apps/web/tests/e2e/p7.e2e.ts`, NTScout after an NTAuth sign-out with and without `offline_access`.
+`apps/web/tests/e2e/p7.e2e.ts`, NTScout after an NTAuth sign-out with and without `offline_access`;
+`apps/web/tests/e2e/consents.e2e.ts`, NTScout loses its `offline_access` family and its access
+token once the user revokes the consent from `/account/applications`.

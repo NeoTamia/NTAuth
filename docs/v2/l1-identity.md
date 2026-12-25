@@ -70,6 +70,7 @@ IP, pour qu'un corps malformé ne contourne pas une limite.
 | `oauth_token_ip`                                               | idem                                                                                                | IP                        | 600 / 60 s            |
 | `oauth_interaction_ip`                                         | `oauth2/consent`, `oauth2/continue`, `/api/v1/oauth/{authorization-context,organization-selection}` | IP                        | 120 / 60 s            |
 | `oauth_revoke_ip`, `oauth_userinfo_ip`, `oauth_end_session_ip` | cycle de vie OAuth                                                                                  | IP                        | 600 ; 600 ; 60 / 60 s |
+| `oauth_consents_ip`                                            | `GET /api/v1/me/oauth-consents`, `DELETE /api/v1/me/oauth-consents/:consentId` (NTAUTH-138)         | IP                        | 120 / 60 s            |
 
 `GET /api/v1/iam/effective-policies` n'a volontairement aucune règle : c'est le chemin chaud de
 NTScout, appelé depuis une seule IP (BFF) pour tous ses utilisateurs.
