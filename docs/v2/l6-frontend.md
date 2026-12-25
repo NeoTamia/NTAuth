@@ -163,9 +163,9 @@ dégradé, halo ni emoji. Mode « Operate » : des composants familiers, une seu
   `clientSecret` à côté du client pour un client confidentiel) ; date de la prochaine rotation des
   clés de signature (aujourd'hui calculée : création de la clé active plus 90 jours) ;
   `errorPage` de Better Auth pointant sur `/error` avec `request_id` si possible.
-- **Intégrateur (`packages/api-client`)** : passer `parseDate: false` au client Eden et décoder les
-  champs `DateTimeSchema` explicitement, ou exclure les documents de policy du parsing des dates ;
-  `app/lib/api/repair.ts` pourra alors disparaître.
+- **Intégrateur (`packages/api-client`)** : traité sur `rewrite/v2` par d47a238 (seuls les champs
+  `...At` sont convertis en `Date`). Après la fusion, `app/lib/api/repair.ts` ne change plus rien
+  et peut être retiré avec son test.
 - **L2** : `UserDetail.memberships` ne donne ni l'identifiant ni le nom de l'organisation (la fiche
   utilisateur de `/admin/users/:userId` ne peut afficher que rôle, statut et date).
 - **Intégration** : la configuration Playwright racine doit reprendre `apps/web/tests/browser`
