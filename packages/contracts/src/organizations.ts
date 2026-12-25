@@ -7,6 +7,7 @@ import {
   EmailSchema,
   ExtendObject,
   OpaqueTokenSchema,
+  PageOf,
   PasswordSchema,
   SlugSchema,
   UserIdSchema,
@@ -49,6 +50,9 @@ export const OrganizationListQuerySchema = ExtendObject(
 
 export const MemberSchema = Type.Object(
   {
+    /** Additive (L2): lets a user's detail name the organization of each membership. */
+    organizationId: Type.Optional(UuidSchema),
+    organizationName: Type.Optional(Type.String({ maxLength: 160 })),
     userId: UserIdSchema,
     email: EmailSchema,
     name: Type.String({ maxLength: 160 }),
@@ -127,6 +131,10 @@ export const AcceptedInvitationSchema = Type.Object(
   { organizationId: UuidSchema, next: Type.Literal("/sign-in") },
   { additionalProperties: false }
 );
+
+export const OrganizationPageSchema = PageOf(OrganizationSchema);
+export const MemberPageSchema = PageOf(MemberSchema);
+export const InvitationPageSchema = PageOf(InvitationSchema);
 
 export type Organization = StaticDecode<typeof OrganizationSchema>;
 export type Member = StaticDecode<typeof MemberSchema>;
