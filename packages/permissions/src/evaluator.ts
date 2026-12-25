@@ -1,4 +1,4 @@
-import { evaluatePolicyConditions, type PolicyConditionContext } from "./conditions";
+import { policyConditionOutcome, type PolicyConditionContext } from "./conditions";
 import type { PolicyStatement } from "./types";
 import { isPolicyIdentifier } from "./validation";
 
@@ -37,6 +37,12 @@ export function matchesPolicyIdentifier(pattern: string, value: string): boolean
   return value.startsWith(prefix) && value.length > prefix.length;
 }
 
+/** Fail closed (spec 1.3, V2-17): a condition that cannot be decided applies a Deny, never an Allow. */
+function conditionsApply(statement: PolicyStatement, context: PolicyConditionContext): boolean {
+  const outcome = policyConditionOutcome(statement.conditions, context);
+  return outcome === "match" || (outcome === "undecidable" && statement.effect === "Deny");
+}
+
 function statementMatches(statement: PolicyStatement, request: Omit<PolicyEvaluationRequest, "statements">): boolean {
   return (
     (statement.effect === "Allow" || statement.effect === "Deny") &&
@@ -44,7 +50,7 @@ function statementMatches(statement: PolicyStatement, request: Omit<PolicyEvalua
     statement.actions.some(pattern => matchesPolicyIdentifier(pattern, request.action)) &&
     Array.isArray(statement.resources) &&
     statement.resources.some(pattern => matchesPolicyIdentifier(pattern, request.resource)) &&
-    evaluatePolicyConditions(statement.conditions, request.context)
+    conditionsApply(statement, request.context)
   );
 }
 

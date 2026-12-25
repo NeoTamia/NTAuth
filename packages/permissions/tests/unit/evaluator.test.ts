@@ -118,3 +118,58 @@ describe("IAM Allow/Deny evaluator", () => {
     expect(forward.matchedDenyStatements).toEqual([...forward.matchedDenyStatements].toSorted());
   });
 });
+
+describe("V2-17 fail closed on undecidable conditions", () => {
+  const denyOutsideDevelopment: PolicyStatement = {
+    actions: ["ntscout:report:read"],
+    conditions: { StringNotEquals: { "service.environment": "development" } },
+    effect: "Deny",
+    resources: ["ntscout:report:*"],
+    sid: "DenyOutsideDevelopment",
+  };
+  const evaluate = (statements: PolicyStatement[], service: Record<string, string>) =>
+    evaluatePolicy({
+      action: "ntscout:report:read",
+      context: { ...context, service: { key: "ntscout", ...service } },
+      resource: "ntscout:report:report-123",
+      statements,
+    });
+
+  test("SEC-05 V2-17 a Deny whose context value is missing applies", () => {
+    expect(evaluate([allowReports, denyOutsideDevelopment], {})).toEqual({
+      allowed: false,
+      matchedAllowStatements: ["AllowReports"],
+      matchedDenyStatements: ["DenyOutsideDevelopment"],
+      reason: "explicit_deny",
+    });
+    expect(evaluate([allowReports, denyOutsideDevelopment], { environment: "production" }).reason).toBe(
+      "explicit_deny"
+    );
+    expect(evaluate([allowReports, denyOutsideDevelopment], { environment: "development" }).reason).toBe(
+      "explicit_allow"
+    );
+  });
+
+  test("SEC-05 V2-17 an Allow whose context value is missing does not apply", () => {
+    const allowInProduction: PolicyStatement = {
+      ...allowReports,
+      conditions: { StringEquals: { "service.environment": "production" } },
+    };
+    expect(evaluate([allowInProduction], {}).reason).toBe("implicit_deny");
+    expect(evaluate([allowInProduction], { environment: "production" }).reason).toBe("explicit_allow");
+  });
+
+  test("SEC-05 V2-17 a condition decided false keeps a Deny out, whatever the undecidable ones", () => {
+    const deny: PolicyStatement = {
+      ...denyOutsideDevelopment,
+      conditions: {
+        StringEquals: { "organization.slug": "beta" },
+        StringNotEquals: { "service.environment": "development" },
+      },
+    };
+    expect(evaluate([allowReports, deny], {}).reason).toBe("explicit_allow");
+    // Malformed or mistyped conditions are undecidable too.
+    const malformed: PolicyStatement = { ...denyOutsideDevelopment, conditions: { Bool: { "user.email": true } } };
+    expect(evaluate([allowReports, malformed], { environment: "development" }).reason).toBe("explicit_deny");
+  });
+});

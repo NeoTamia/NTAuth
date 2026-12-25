@@ -40,6 +40,9 @@ ntauth({
   accepted on loopback hosts.
 - Keep `policyCacheTtlMs` at its default (5 s) unless measured: it is the longest time a revoked
   permission or token stays usable on the service.
+- Set `environment` when the organization's policies may use `service.environment`. The evaluator
+  fails closed on a condition it cannot decide (spec 1.3): without the option, an `Allow` conditioned
+  on the environment never applies and a `Deny` conditioned on it always applies.
 
 The service validates options at startup: a wrong option throws `NTAuthConfigurationError` before the
 listener opens.

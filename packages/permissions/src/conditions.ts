@@ -43,14 +43,33 @@ function expectedStrings(value: unknown): string[] | undefined {
 }
 
 /**
- * Evaluates every condition of a statement (logical AND). Fails closed: an unknown operator or
- * variable, a missing context value or a type mismatch makes the statement not match.
+ * Outcome of a statement's conditions (logical AND, three-valued). `undecidable`: an unknown
+ * operator or variable, a missing context value, a type mismatch or a malformed value, with no
+ * condition decided false. The evaluator fails closed on it (spec 1.3, V2-17): an `Allow` does not
+ * apply, a `Deny` does.
  */
-export function evaluatePolicyConditions(
+export type PolicyConditionOutcome = "match" | "no_match" | "undecidable";
+
+function conditionOutcome(operator: string, actual: unknown, expected: unknown): PolicyConditionOutcome {
+  if (actual === undefined) return "undecidable";
+  if (operator === "Bool") {
+    if (typeof actual !== "boolean" || typeof expected !== "boolean") return "undecidable";
+    return actual === expected ? "match" : "no_match";
+  }
+  if (typeof actual !== "string") return "undecidable";
+  const values = expectedStrings(expected);
+  if (!values) return "undecidable";
+  if (operator === "StringEquals") return values.includes(actual) ? "match" : "no_match";
+  if (operator === "StringNotEquals") return values.includes(actual) ? "no_match" : "match";
+  return values.some(pattern => matchesGlob(pattern, actual)) ? "match" : "no_match";
+}
+
+export function policyConditionOutcome(
   conditions: PolicyStatement["conditions"],
   context: PolicyConditionContext
-): boolean {
-  if (!conditions || Object.keys(conditions).length === 0) return true;
+): PolicyConditionOutcome {
+  if (!conditions || Object.keys(conditions).length === 0) return "match";
+  let undecidable = false;
   for (const [operator, entries] of Object.entries(conditions)) {
     if (
       (operator !== "Bool" && !STRING_OPERATORS.has(operator)) ||
@@ -58,23 +77,29 @@ export function evaluatePolicyConditions(
       typeof entries !== "object" ||
       Object.keys(entries).length === 0
     ) {
-      return false;
+      undecidable = true;
+      continue;
     }
     for (const [variable, expected] of Object.entries(entries)) {
-      if (!isPolicyConditionVariable(variable)) return false;
-      const actual = contextValue(context, variable);
-      if (actual === undefined) return false;
-      if (operator === "Bool") {
-        if (typeof actual !== "boolean" || typeof expected !== "boolean" || actual !== expected) return false;
-        continue;
-      }
-      if (typeof actual !== "string") return false;
-      const values = expectedStrings(expected);
-      if (!values) return false;
-      if (operator === "StringEquals" && !values.includes(actual)) return false;
-      if (operator === "StringNotEquals" && values.includes(actual)) return false;
-      if (operator === "StringLike" && !values.some(pattern => matchesGlob(pattern, actual))) return false;
+      const outcome = isPolicyConditionVariable(variable)
+        ? conditionOutcome(operator, contextValue(context, variable), expected)
+        : "undecidable";
+      // A condition decided false settles the statement whatever the others are.
+      if (outcome === "no_match") return "no_match";
+      if (outcome === "undecidable") undecidable = true;
     }
   }
-  return true;
+  return undecidable ? "undecidable" : "match";
+}
+
+/**
+ * Whether every condition of a statement holds (logical AND). Fails closed for an `Allow`: an
+ * undecidable condition does not hold. The evaluator uses `policyConditionOutcome`, so that an
+ * undecidable condition makes a `Deny` apply.
+ */
+export function evaluatePolicyConditions(
+  conditions: PolicyStatement["conditions"],
+  context: PolicyConditionContext
+): boolean {
+  return policyConditionOutcome(conditions, context) === "match";
 }
