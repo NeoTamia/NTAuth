@@ -1,0 +1,72 @@
+name: npm release
+
+# Publishes @neotamia/permissions and @neotamia/elysia-auth (GPL-3.0-only) to npm, with provenance,
+# and the same tarball to GitHub Packages (spec 8.3, NTAUTH-101, NTAUTH-131). Release Please tags each
+# package on its own (permissions-v1.2.0, elysia-auth-v1.0.3); app tags publish images (oci.yaml).
+# A manual run is a dry run: every package is packed and checked, nothing is published.
+on:
+  push:
+    tags: ["permissions-v*", "elysia-auth-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release can tag both packages on the same commit, which starts two runs. They run one after the
+# other: the first publishes every package tagged on the commit, permissions first (elysia-auth pins
+# it); the second finds the same tarballs on both registries and publishes nothing.
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    name: Validate release source
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test tooling/release
+
+  publish:
+    name: Publish to npm and GitHub Packages
+    needs: quality
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    # Protection rules (required reviewers, tag pattern) and the npm trusted publisher are set on
+    # this environment.
+    environment: npm-release
+    permissions:
+      contents: read
+      # npm trusted publishing and the provenance statement.
+      id-token: write
+      # GitHub Packages mirror.
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every tag, so that the packages tagged on this commit are found.
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      # npm 11.5.1 or later for trusted publishing; Node 24.24.0 ships it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - run: bun install --frozen-lockfile
+      - name: Check the tarballs without publishing
+        if: github.event_name == 'workflow_dispatch'
+        run: bun tooling/release/publish.ts --dry-run
+      - name: Publish the packages tagged on this commit
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Empty unless the repository defines it: npm then uses trusted publishing (OIDC).
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: bun tooling/release/publish.ts

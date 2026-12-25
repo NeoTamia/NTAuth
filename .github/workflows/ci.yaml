@@ -150,7 +150,7 @@ jobs:
           retention-days: 7
 
   operations:
-    name: Alert rules and backup scripts
+    name: Alert rules, backup and release tooling
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -167,5 +167,6 @@ jobs:
           promtool check config /etc/prometheus/prometheus.yml
           promtool check rules /etc/prometheus/alerts.yml
           promtool test rules /etc/prometheus/alerts.test.yml
-      # Backup script with stand-ins for docker and gpg: the metric NTAuthBackupMissing reads.
-      - run: bun test tooling/operations
+      # Backup script with stand-ins for docker and gpg (the metric NTAuthBackupMissing reads), and
+      # the selection and checks of the npm release.
+      - run: bun test tooling/operations tooling/release
