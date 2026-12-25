@@ -15,6 +15,11 @@ import {
 import { MembershipStatusSchema, MfaStateSchema, OrganizationRoleSchema, PlatformRoleSchema } from "./enums";
 
 const NullableDateTime = Type.Union([DateTimeSchema, Type.Null()]);
+/**
+ * When the current TOTP enrollment was verified (`mfa_enrollments.verified_at`, NTAUTH-132): a device
+ * replacement moves it to the replacement date. `null` without a verified enrollment.
+ */
+const MfaEnrolledAt = NullableDateTime;
 
 export const MeMembershipSchema = Type.Object(
   {
@@ -35,7 +40,12 @@ export const MeSchema = Type.Object(
     platformRoles: Type.Array(PlatformRoleSchema, { maxItems: 8 }),
     memberships: Type.Array(MeMembershipSchema, { maxItems: 500 }),
     mfa: Type.Object(
-      { state: MfaStateSchema, elevatedUntil: NullableDateTime, lockedUntil: NullableDateTime },
+      {
+        state: MfaStateSchema,
+        enrolledAt: MfaEnrolledAt,
+        elevatedUntil: NullableDateTime,
+        lockedUntil: NullableDateTime,
+      },
       { additionalProperties: false }
     ),
     serviceOwnerOf: Type.Array(ServiceKeySchema, { maxItems: 500 }),
@@ -58,6 +68,7 @@ export const MfaStatusSchema = Type.Object(
   {
     state: MfaStateSchema,
     required: Type.Boolean(),
+    enrolledAt: MfaEnrolledAt,
     elevatedUntil: NullableDateTime,
     lockedUntil: NullableDateTime,
   },

@@ -93,6 +93,35 @@ describe("P2 enrollment and step-up", () => {
     expect(me.body.mfa).toMatchObject({ state: "verified", elevatedUntil: null });
   });
 
+  test("NTAUTH-132 /mfa/status and /me give the verification date of the current enrollment", async () => {
+    const { runtime } = harness;
+    const admin = await createAdmin(runtime);
+    const client = await signIn(runtime, admin);
+    type Status = { state: string; enrolledAt: string | null };
+    const enrolledAt = async () => ({
+      status: (await client.get<Status>("/api/v1/mfa/status")).body.enrolledAt,
+      me: (await client.get<{ mfa: Status }>("/api/v1/me")).body.mfa.enrolledAt,
+    });
+    expect(await enrolledAt()).toEqual({ status: null, me: null });
+
+    const started = await client.post<{ secret: string }>("/api/v1/mfa/enrollment", { password: admin.password });
+    // A pending enrollment is not an enrollment yet.
+    expect(await enrolledAt()).toEqual({ status: null, me: null });
+    const verifiedAt = now().toISOString();
+    await client.post("/api/v1/mfa/enrollment/verify", { code: generateTotp(started.body.secret, now()) });
+    expect(await enrolledAt()).toEqual({ status: verifiedAt, me: verifiedAt });
+
+    // Replacing the device moves the date only once the new device is confirmed.
+    harness.clock.advance(MINUTE);
+    const replacement = await client.post<{ secret: string }>("/api/v1/mfa/enrollment", {
+      password: admin.password,
+    });
+    expect(await enrolledAt()).toEqual({ status: verifiedAt, me: verifiedAt });
+    const replacedAt = now().toISOString();
+    await client.post("/api/v1/mfa/enrollment/verify", { code: generateTotp(replacement.body.secret, now()) });
+    expect(await enrolledAt()).toEqual({ status: replacedAt, me: replacedAt });
+  });
+
   test("an expired pending enrollment cannot be confirmed", async () => {
     const user = await createUserWithPassword(harness.runtime);
     const client = await signIn(harness.runtime, user);

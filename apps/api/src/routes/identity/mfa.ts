@@ -39,6 +39,7 @@ export function mfaRoutes(deps: RouteDependencies) {
         state: summary.state,
         // D3: mandatory for platform administrators only.
         required: actor.platformAdmin,
+        enrolledAt: summary.verifiedAt,
         elevatedUntil: guards.isElevated(actor) ? actor.elevatedUntil : null,
         lockedUntil: summary.lockedUntil,
       };

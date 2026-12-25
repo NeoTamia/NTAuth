@@ -195,6 +195,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
         }),
       mfa: {
         state: user.mfaState,
+        enrolledAt: user.mfaState === "verified" ? user.mfaEnrolledAt : null,
         elevatedUntil: elevated(session) ? session?.elevatedUntil : null,
         lockedUntil: null,
       },
@@ -385,6 +386,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     return json({
       state: user.mfaState,
       required: isPlatformAdmin(user),
+      enrolledAt: user.mfaState === "verified" ? user.mfaEnrolledAt : null,
       elevatedUntil: elevated(context.session) ? context.session?.elevatedUntil : null,
       lockedUntil: null,
     });

@@ -93,7 +93,7 @@ describe("lot contracts", () => {
       memberships: [
         { organizationId: uuid, organizationName: "Acme", organizationSlug: "acme", role: "owner", status: "active" },
       ],
-      mfa: { state: "verified", elevatedUntil: at, lockedUntil: null },
+      mfa: { state: "verified", enrolledAt: at, elevatedUntil: at, lockedUntil: null },
       serviceOwnerOf: ["ntscout"],
     };
     expect(Value.Check(MeSchema, me)).toBe(true);

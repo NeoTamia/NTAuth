@@ -5,6 +5,7 @@
   import type { MfaEnrollmentStarted } from "@neotamia/ntauth-contracts";
   import { ShieldAlert, ShieldCheck } from "@lucide/vue";
   import { asApiError } from "~/lib/api-error";
+  import { formatDate } from "~/lib/format";
   import { MFA_STATE } from "~/lib/labels";
   import { GENERIC_ERROR_MESSAGE, problemMessage } from "~/lib/messages";
   import { safeRedirect } from "~/lib/redirect";
@@ -150,6 +151,9 @@
             <p class="text-sm font-semibold text-ink">Double authentification activée</p>
             <p class="text-[0.8125rem] text-ink-muted">
               Votre application d'authentification est votre second facteur.
+              <template v-if="status.data.value.enrolledAt">
+                Appareil enregistré le {{ formatDate(status.data.value.enrolledAt) }}.
+              </template>
             </p>
           </div>
           <UiBadge :tone="MFA_STATE.verified.tone">{{ MFA_STATE.verified.label }}</UiBadge>

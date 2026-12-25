@@ -4,7 +4,7 @@
   import { Fingerprint, Laptop, Smartphone } from "@lucide/vue";
   import type { AuthSessionEntry } from "~/composables/useAuthSession";
   import { asApiError } from "~/lib/api-error";
-  import { describeUserAgent } from "~/lib/format";
+  import { describeUserAgent, formatDate } from "~/lib/format";
   import { MFA_STATE } from "~/lib/labels";
   import { GENERIC_ERROR_MESSAGE, problemMessage } from "~/lib/messages";
 
@@ -210,6 +210,9 @@
             <UiBadge v-if="me" :tone="MFA_STATE[me.mfa.state].tone" class="ml-1">{{
               MFA_STATE[me.mfa.state].label
             }}</UiBadge>
+            <span v-if="me?.mfa.enrolledAt" class="ml-1 text-[0.8125rem] text-ink-muted">
+              depuis le {{ formatDate(me.mfa.enrolledAt) }}
+            </span>
           </p>
           <UiButton as-child size="sm" variant="secondary">
             <NuxtLink to="/account/security/mfa">{{ me?.mfa.state === "verified" ? "Gérer" : "Activer" }}</NuxtLink>
