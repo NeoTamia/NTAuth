@@ -166,6 +166,30 @@ export const CreatedOAuthClientSchema = Type.Object(
   { additionalProperties: false }
 );
 
+/**
+ * Additive (NTAUTH-138): an application the signed-in user authorized, one per client and
+ * organization (D9). `lastUsedAt` is the last token issued or refreshed for that pair, if any.
+ */
+export const OAuthConsentSchema = Type.Object(
+  {
+    id: Type.String({ minLength: 1, maxLength: 128 }),
+    client: PublicOAuthClientSchema,
+    organization: Type.Union([
+      Type.Object({ id: UuidSchema, name: Type.String({ maxLength: 160 }) }, { additionalProperties: false }),
+      Type.Null(),
+    ]),
+    scopes: Type.Array(OAuthScopeSchema, { maxItems: 16 }),
+    createdAt: DateTimeSchema,
+    lastUsedAt: Type.Union([DateTimeSchema, Type.Null()]),
+  },
+  { additionalProperties: false }
+);
+export const OAuthConsentPageSchema = PageOf(OAuthConsentSchema);
+export const OAuthConsentParamsSchema = Type.Object(
+  { consentId: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" }) },
+  { additionalProperties: false }
+);
+
 /** Access token claims (SEC-19: no `policies_etag`, decision D2). */
 export const AccessTokenClaimsSchema = Type.Object(
   {
@@ -201,5 +225,6 @@ export type OAuthClient = StaticDecode<typeof OAuthClientSchema>;
 export type PublicOAuthClient = Static<typeof PublicOAuthClientSchema>;
 export type AuthorizationContext = Static<typeof AuthorizationContextSchema>;
 export type SigningKey = StaticDecode<typeof SigningKeySchema>;
+export type OAuthConsent = StaticDecode<typeof OAuthConsentSchema>;
 export type AccessTokenClaims = Static<typeof AccessTokenClaimsSchema>;
 export type OAuthUserId = Static<typeof UserIdSchema>;

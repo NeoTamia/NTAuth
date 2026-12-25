@@ -73,7 +73,11 @@ dégradé, halo ni emoji. Mode « Operate » : des composants familiers, une seu
 - **5.3 Compte** : `/account` (nom modifiable, email en lecture seule, organisations, accès
   rapides), `/account/security` (changement de mot de passe, sessions et révocations, résumé MFA),
   `/account/security/mfa` (mot de passe, QR code et clé copiable, code, disparition du secret à la
-  confirmation ou après 10 min, remplacement d'appareil sous élévation), modale de step-up globale.
+  confirmation ou après 10 min, remplacement d'appareil sous élévation), modale de step-up globale,
+  `/account/applications` (NTAUTH-138, « Applications connectées » : une entrée par application et
+  organisation avec permissions, date du consentement et dernière utilisation ; révocation après
+  une confirmation qui en liste les conséquences ; état vide ; un `404` sur la révocation, déjà
+  faite dans un autre onglet, rafraîchit simplement la liste).
 - **5.4 Organisations** : `/orgs` (création par un platform admin), `/orgs/:orgId` (vue
   d'ensemble), `/orgs/:orgId/members` et la fiche membre (rôles limités selon l'acteur, suspension,
   réactivation, retrait avec conséquences listées, grants, groupes, policies directes et
@@ -146,7 +150,8 @@ dégradé, halo ni emoji. Mode « Operate » : des composants familiers, une seu
     (`AppErrorState`), et les requêtes concurrentes partagent une seule fenêtre et sont toutes
     rejouées une fois.
 11. **Consentement** : le texte de `/consent` indique que l'accord est mémorisé pour le client et
-    l'organisation (D9), sans promettre de moyen de le retirer, absent de la V1.
+    l'organisation (D9) et qu'il se retire depuis « Applications connectées » (NTAUTH-138), sans
+    lien : la page ne quitte pas le flux OAuth.
 
 ## 6. Demandes aux autres lots (changements additifs)
 

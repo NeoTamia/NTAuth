@@ -1,5 +1,6 @@
 // Navigation built from GET /api/v1/me (spec 5.1): it only hides entries, the server decides.
 import {
+  AppWindow,
   BookKey,
   Building2,
   FileClock,
@@ -61,6 +62,7 @@ export function useNavigation() {
           { to: "/account", label: "Profil", icon: User, exact: true },
           { to: "/account/security", label: "Sécurité", icon: KeyRound, exact: true },
           { to: "/account/security/mfa", label: "Double authentification", icon: Fingerprint },
+          { to: "/account/applications", label: "Applications connectées", icon: AppWindow },
         ],
       },
     ];

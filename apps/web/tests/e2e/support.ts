@@ -13,7 +13,8 @@ export const ORGANIZATIONS = {
   beta: "0b6f3c2e-6a51-4d0e-9a54-000000000b02",
 } as const;
 
-export type Scenario = "p7" | "solo" | "none" | "refuse" | "back" | "revoke" | "offline" | "online" | "keyboard";
+export type Scenario =
+  "p7" | "solo" | "none" | "refuse" | "back" | "revoke" | "offline" | "online" | "keyboard" | "consent";
 
 /** The seeded user of this scenario for the running project: no test reuses another's consent or grants. */
 export function userOf(scenario: Scenario | "admin", testInfo: TestInfo): string {

@@ -4,6 +4,7 @@
 import {
   findAuthorizationContext,
   findOAuthClient,
+  hasConsent,
   saveAuthorizationContext,
   userStatus,
 } from "@neotamia/ntauth-database/repositories/oauth";
@@ -149,8 +150,8 @@ export async function consentOrganization(
 /**
  * Claims of every access token, checked again at each code exchange and each refresh (SEC-19,
  * SEC-22, SEC-24): live session unless `offline_access` was granted, active user, the client's
- * service audience and access scope, then membership, organization and grant. Any failure is
- * `invalid_grant`.
+ * service audience and access scope, then membership, organization and grant, and the consent of
+ * a client that asks for one (revoked by its user, NTAUTH-138). Any failure is `invalid_grant`.
  */
 export async function accessTokenClaims(
   runtime: OAuthRuntime,
@@ -174,5 +175,12 @@ export async function accessTokenClaims(
   if (!referenceId || !UUID.test(referenceId)) throw invalidGrant();
   if ((await userStatus(runtime.db, user.id)) !== "active") throw invalidGrant();
   if (!(await isEligible(runtime, { userId: user.id, organizationId: referenceId, service }))) throw invalidGrant();
+  // A code issued before its consent was revoked is not exchanged afterwards (the families are revoked).
+  if (
+    client.skipConsent !== true &&
+    !(await hasConsent(runtime.db, { userId: user.id, clientId: client.clientId, organizationId: referenceId }))
+  ) {
+    throw invalidGrant();
+  }
   return { organization_id: referenceId, service };
 }

@@ -5,11 +5,13 @@
 // - revocation of a JWT access token is persisted by `jti` (Better Auth cannot revoke JWTs);
 // - a replayed code also revokes the access tokens issued from it (RFC 6749 4.1.2);
 // - a refresh rotation that overlaps a revocation of the user drops what it minted (V2-04);
+// - access tokens are also indexed per (user, client, organization), for the consent revocation;
 // - every protocol outcome is audited with the server request ID (SEC-06, P7 step 12).
 import { APIError, type BetterAuthPlugin } from "better-auth";
 import { createAuthMiddleware, isAPIError } from "better-auth/api";
 import { readAuthGeneration, settledAuthGeneration } from "@neotamia/ntauth-database";
-import { revokeAccessTokenJti } from "@neotamia/ntauth-database/repositories/oauth";
+import type { Executor } from "@neotamia/ntauth-database";
+import { revokeAccessTokenJti, type OAuthGrantKey } from "@neotamia/ntauth-database/repositories/oauth";
 import type { JWTPayload } from "jose";
 import { recordOAuthEvent } from "./audit";
 import {
@@ -22,7 +24,7 @@ import {
   type AuthorizationCodeGrant,
   type RefreshTokenRecord,
 } from "./better-auth-internals";
-import { OAUTH_PAGES } from "./config";
+import { OAUTH_LIFETIMES, OAUTH_PAGES } from "./config";
 import type { OAuthBinding, OAuthRuntime } from "./context";
 import { filterDiscoveryDocument, publicCacheResponse } from "./discovery";
 import { serviceOfClient } from "./organization";
@@ -37,6 +39,8 @@ const DISCOVERY_PATHS = new Map([
 const JWKS_PATH = "/api/auth/jwks";
 /** JWT IDs of access tokens issued from one authorization code, kept for the code-replay revocation. */
 const CODE_TOKENS_PREFIX = "ntauth:oauth:code-tokens:";
+/** JWT IDs of the live access tokens of one (user, client, organization), for the consent revocation. */
+const GRANT_TOKENS_PREFIX = "ntauth:oauth:grant-tokens:";
 
 type Returned = unknown;
 
@@ -46,7 +50,7 @@ interface TokenRequestState {
   code?: AuthorizationCodeGrant | null;
   codeId?: string;
   refresh?: RefreshTokenRecord | null;
-  /** `user.auth_generation` of the refresh token's user before the rotation (V2-04). */
+  /** `user.auth_generation` of the code's or refresh token's user before the exchange (V2-04). */
   generation?: number;
 }
 
@@ -175,6 +179,71 @@ async function revokeCodeTokens(runtime: OAuthRuntime, codeId: string, clientId:
   return revoked;
 }
 
+/** User, client and organization IDs never contain `:` (UserIdSchema, client ID pattern, UUID). */
+function grantTokensKey(grant: OAuthGrantKey): string {
+  return `${GRANT_TOKENS_PREFIX}${grant.userId}:${grant.clientId}:${grant.organizationId ?? "-"}`;
+}
+
+/**
+ * Indexes a minted access token under its triplet before anything else can revoke it, so that a
+ * consent revocation committed afterwards finds it. Expired entries are dropped on the way: an
+ * offline family refreshed for months keeps one entry per live token only.
+ */
+async function rememberGrantToken(runtime: OAuthRuntime, grant: OAuthGrantKey, payload: JWTPayload): Promise<void> {
+  if (typeof payload.jti !== "string" || typeof payload.exp !== "number") return;
+  const key = grantTokensKey(grant);
+  const token = JSON.stringify({ jti: payload.jti, exp: payload.exp, sid: payload.sid, sub: payload.sub });
+  const nowSeconds = Math.floor(runtime.clock.now().getTime() / 1000);
+  try {
+    await runtime.redis.send("ZADD", [key, String(payload.exp), token]);
+    await runtime.redis.send("ZREMRANGEBYSCORE", [key, "-inf", `(${nowSeconds}`]);
+    await runtime.redis.send("EXPIRE", [key, String(OAUTH_LIFETIMES.accessTokenExpiresIn + 60)]);
+  } catch {
+    // Redis down: a consent revocation still ends the families; this token lives on (15 min at most).
+    runtime.logger.warn("oauth.grant_tokens.unavailable");
+  }
+}
+
+/**
+ * Revokes by `jti` (with `executor`, the revocation's transaction) every unexpired access token
+ * indexed for the triplet. Returns how many were revoked; 0 when Redis is unavailable.
+ */
+export async function revokeGrantTokens(
+  runtime: Pick<OAuthRuntime, "redis" | "clock" | "logger">,
+  executor: Executor,
+  grant: OAuthGrantKey
+): Promise<number> {
+  const now = runtime.clock.now();
+  let entries: string[] = [];
+  try {
+    entries = (await runtime.redis.send("ZRANGEBYSCORE", [
+      grantTokensKey(grant),
+      String(Math.floor(now.getTime() / 1000)),
+      "+inf",
+    ])) as string[];
+  } catch {
+    runtime.logger.warn("oauth.grant_tokens.unavailable");
+  }
+  let revoked = 0;
+  for (const entry of entries) {
+    const token = JSON.parse(entry) as { jti: string; exp: number; sid?: unknown };
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one row per live token of the triplet.
+    await revokeAccessTokenJti(
+      executor,
+      {
+        jti: token.jti,
+        clientId: grant.clientId,
+        sessionId: typeof token.sid === "string" ? token.sid : null,
+        userId: grant.userId,
+        expiresAt: new Date(token.exp * 1000),
+      },
+      now
+    );
+    revoked += 1;
+  }
+  return revoked;
+}
+
 /**
  * A revocation of the user committed while this refresh rotated (V2-04): the successor row escaped
  * its UPDATE, so it is revoked here, with the access token minted next to it.
@@ -275,6 +344,8 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
             if (state.grantType === "authorization_code" && code) {
               state.codeId = storedTokenHash(code);
               state.code = await readAuthorizationCode(runtime.db, code);
+              // A consent revocation overlapping the exchange drops what it mints, like a refresh.
+              if (state.code) state.generation = await readAuthGeneration(runtime.db, state.code.userId);
             } else if (state.grantType === "refresh_token" && refresh) {
               state.refresh = await readRefreshToken(runtime.db, refresh);
               if (state.refresh && !state.refresh.revoked) {
@@ -433,11 +504,13 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
               const tokens = (returned ?? {}) as { access_token?: unknown; refresh_token?: unknown; scope?: unknown };
               const payload = decodePayload(tokens.access_token);
               const holder = state.refresh ?? state.code;
+              // Indexed before the checks below: a revocation they do not see finds it (NTAUTH-138).
+              if (holder && payload) await rememberGrantToken(runtime, holder, payload);
               // Waits for a revocation of the user (V2-04) or a disabling of the client (V2-12) still
               // in flight, then drops what was minted across it.
               const revoked =
-                state.refresh && state.generation !== undefined
-                  ? (await settledAuthGeneration(runtime.db, state.refresh.userId)) !== state.generation
+                holder && state.generation !== undefined
+                  ? (await settledAuthGeneration(runtime.db, holder.userId)) !== state.generation
                   : false;
               const disabled = !revoked && holder ? await isClientDisabledSettled(runtime.db, holder.clientId) : false;
               if (holder && (revoked || disabled)) {

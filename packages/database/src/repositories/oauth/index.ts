@@ -214,5 +214,14 @@ export async function userStatus(db: Executor, userId: string): Promise<string |
   return rows[0]?.status ?? null;
 }
 
+export {
+  MAX_LISTED_CONSENTS,
+  hasConsent,
+  listUserConsents,
+  revokeUserConsent,
+  type OAuthConsentRecord,
+  type OAuthGrantKey,
+} from "./consents";
+
 // The NTScout seed lives in src/seed-ntscout.ts (its CLI entry point); exposed here for the API tests.
 export { NTSCOUT_CLIENT_ID, seedNtscout, type SeedNtscoutInput, type SeedNtscoutResult } from "../../seed-ntscout";

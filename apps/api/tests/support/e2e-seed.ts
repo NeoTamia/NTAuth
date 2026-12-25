@@ -91,6 +91,8 @@ export const E2E_SCENARIOS = {
   online: ["acme"],
   /** Walks sign-in, organization and consent with the keyboard only. */
   keyboard: ["acme", "beta"],
+  /** Revokes the NTScout consent from the connected applications page (NTAUTH-138). */
+  consent: ["acme"],
 } as const satisfies Record<string, readonly (keyof typeof E2E_ORGANIZATIONS)[]>;
 
 const READ_REPORTS = {
