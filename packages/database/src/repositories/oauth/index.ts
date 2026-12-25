@@ -87,7 +87,8 @@ export async function organizationSummary(
 export interface AccessTokenRevocation {
   jti: string;
   clientId: string;
-  sessionId: string;
+  /** Null when the token carries no `sid` (offline_access refresh after its session ended). */
+  sessionId: string | null;
   userId: string;
   expiresAt: Date;
 }

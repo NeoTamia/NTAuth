@@ -213,7 +213,8 @@ export const oauthTokenRevocations = pgTable(
     clientId: text("client_id")
       .notNull()
       .references(() => oauthClient.clientId, { onDelete: "cascade" }),
-    sessionId: text("session_id").notNull(),
+    /** Null for a token refreshed through `offline_access` after its session ended (no `sid`). */
+    sessionId: text("session_id"),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
