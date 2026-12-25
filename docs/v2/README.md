@@ -100,6 +100,10 @@ utilitaire de test commun le demande.
 - Erreurs : lever `new DomainError("CODE", { detail?, issues? })` (catalogue gelé
   `packages/contracts/src/problems.ts`). Le hook d'erreur appelle `problemOf`, seule fabrique RFC 9457
   (SEC-18). Ne jamais importer `problem` d'Elysia ailleurs que dans `http/problem.ts`.
+- Type `App` (NTAUTH-139) : un hook qui renvoie un problème est typé `unknown`, et une route ne
+  déclare que les schémas d'erreur dont le client a besoin, sinon chaque route les recopie dans
+  `apps/api/dist/app.d.ts` (limite TS7056 vers 1 Mo, garde `bun run types:size`). Règle complète :
+  [`app-type.md`](./app-type.md).
 - Gardes (`http/guards.ts`) : `requireSession`, `requirePlatformAdmin(request, { elevated })`
   (428 sans enrôlement, `403 MFA_CHALLENGE_REQUIRED` sans élévation, lue dans
   `session.mfa_verified_until`), `requireOrgRole(request, orgId, "admin" | "owner" | "member")`

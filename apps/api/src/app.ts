@@ -138,10 +138,7 @@ export function createApp(deps: AppDependencies) {
           routeBodyLimit(pathname),
           deps.rateLimiter.maxBodyBytes({ request, pathname }) ?? Number.POSITIVE_INFINITY
         );
-        // PARSE_ERROR: a dedicated 413 code would repeat in every route of the App type (about 50 KB).
-        if (await exceedsBodyLimit(request, bodyLimit)) {
-          return problemOf(requestId, "PARSE_ERROR", { detail: "Request body too large" });
-        }
+        if (await exceedsBodyLimit(request, bodyLimit)) return problemOf(requestId, "PAYLOAD_TOO_LARGE");
 
         const rejection = await deps.rateLimiter.check({ request, pathname, ip });
         if (rejection) {
@@ -153,7 +150,10 @@ export function createApp(deps: AppDependencies) {
           return problemOf(requestId, "RATE_LIMITED", { retryAfterSeconds: rejection.retryAfterSeconds });
         }
       })
-      .onError(async ({ error, request, route }) => {
+      // `unknown` on purpose (NTAUTH-139): Elysia adds what an error hook returns to every status of
+      // every route of the App type, which tripled its size and made each new code cost about 50 KB.
+      // Clients read any failure as a catalogue problem (docs/v2/app-type.md).
+      .onError(async ({ error, request, route }): Promise<unknown> => {
         const requestId = requestIdOf(request);
         if (error instanceof DomainError && error.code === "FORBIDDEN" && !isDenialAudited(error)) {
           await auditForbidden(deps, request, requestId, route ?? "unknown");

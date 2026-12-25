@@ -5,6 +5,7 @@ import type { ProblemCode } from "@neotamia/ntauth-contracts/problems";
 export const PROBLEM_MESSAGES: Record<ProblemCode, string> = {
   VALIDATION_ERROR: "Certains champs sont invalides.",
   PARSE_ERROR: "La requête est illisible. Rechargez la page et réessayez.",
+  PAYLOAD_TOO_LARGE: "Le contenu envoyé est trop volumineux.",
   UNSUPPORTED_MEDIA_TYPE: "La requête n'a pas le bon format. Rechargez la page et réessayez.",
   CSRF_REJECTED: "Cette action doit être faite depuis NTAuth. Rechargez la page et réessayez.",
   AUTHENTICATION_REQUIRED: "Votre session a expiré. Reconnectez-vous.",

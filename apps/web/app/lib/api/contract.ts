@@ -18,10 +18,14 @@ import type {
   UserStatus,
 } from "@neotamia/ntauth-contracts";
 
-/** What an Eden call resolves to: `data` on success, `error` (status and decoded body) otherwise. */
+/**
+ * What an Eden call resolves to: `data` on success, `error` (status and decoded body) otherwise. The
+ * error stays `unknown`: the App type lists only the failures a route documents itself, while any
+ * call may answer any problem of the catalogue (docs/v2/app-type.md). `toApiError` reads it.
+ */
 export interface ApiResult<T> {
   data: T | null;
-  error: { status: number; value: unknown } | null;
+  error: { status: unknown; value: unknown } | null;
   response?: Response;
 }
 
