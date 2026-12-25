@@ -14,7 +14,7 @@
 import { getOAuthProviderState, verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { schema, type Executor } from "@neotamia/ntauth-database";
 import { createJwk } from "better-auth/plugins";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import type { Auth } from "../better-auth";
 import { OAUTH_PREFIXES, SIGNING_KEYS } from "./config";
 import { notifySigningKeysChanged } from "./signing-key-events";
@@ -176,6 +176,14 @@ export async function readRefreshToken(db: Executor, presented: string): Promise
     revoked: row.revoked !== null,
     expiresAt: row.expiresAt,
   };
+}
+
+/** Revokes one refresh token row (a rotation successor that escaped a revocation, V2-04). */
+export async function revokeRefreshTokenRow(db: Executor, id: string, at: Date): Promise<void> {
+  await db
+    .update(schema.oauthRefreshToken)
+    .set({ revoked: at })
+    .where(and(eq(schema.oauthRefreshToken.id, id), isNull(schema.oauthRefreshToken.revoked)));
 }
 
 export interface StoredSigningKey {

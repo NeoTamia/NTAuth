@@ -3,7 +3,7 @@
 // timestamptz and defaults, plus the NTAuth extensions marked below. A Better Auth upgrade reruns the
 // generator and the schema contract test (SEC-10).
 import { sql } from "drizzle-orm";
-import { boolean, check, index, pgTable, text, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, pgTable, text, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 import { createdAt, tz, updatedAt } from "./_columns";
 import type { UserStatus } from "@neotamia/ntauth-contracts";
 
@@ -25,6 +25,11 @@ export const user = pgTable(
     statusChangedAt: tz("status_changed_at"),
     /** NTAuth (`additionalFields`, `input: false`). */
     deletedAt: tz("deleted_at"),
+    /**
+     * NTAuth, unknown to Better Auth: bumped first by every revocation of the user's refresh tokens,
+     * so a refresh rotation in flight sees it and drops the token it just minted (V2-04).
+     */
+    authGeneration: integer("auth_generation").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

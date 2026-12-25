@@ -3,6 +3,7 @@
 import type { MfaState, UserStatus } from "@neotamia/ntauth-contracts";
 import { and, desc, eq, ilike, or, sql, type SQL } from "drizzle-orm";
 import { recordAudit } from "../../audit";
+import { bumpAuthGeneration } from "../../auth-generation";
 import type { Database, Executor, Transaction } from "../../client";
 import { DomainError } from "../../errors";
 import type { IamInvalidationScope } from "../iam";
@@ -41,6 +42,8 @@ export async function revokeUserAuthState(
   tx: Transaction,
   userId: string
 ): Promise<{ revokedSessions: number; revokedRefreshFamilies: number }> {
+  // First: a rotation in flight then drops the token it mints (V2-04).
+  await bumpAuthGeneration(tx, userId);
   const refresh = await tx.execute<{ id: string }>(sql`
     update oauth_refresh_token set revoked = now() where user_id = ${userId} and revoked is null returning id
   `);

@@ -1,6 +1,7 @@
 // Helpers shared by the L2 repositories (organizations, members, invitations, users, audit reads).
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { recordAudit, type AuditAction, type AuditEventInput } from "../../audit";
+import { bumpAuthGeneration } from "../../auth-generation";
 import type { Database, Executor } from "../../client";
 import { DomainError, markDenialAudited } from "../../errors";
 
@@ -122,6 +123,9 @@ export async function revokeOrganizationTokens(
   organizationId: string,
   userId?: string
 ): Promise<number> {
+  // One member: a rotation in flight then drops the token it mints (V2-04). A whole organization
+  // (suspension) relies on the status checks of the next refresh and of the claims instead.
+  if (userId !== undefined) await bumpAuthGeneration(executor, userId);
   const userFilter = userId === undefined ? sql`true` : sql`user_id = ${userId}`;
   const refresh = await executor.execute<{ id: string }>(sql`
     update oauth_refresh_token set revoked = now()

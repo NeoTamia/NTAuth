@@ -15,7 +15,7 @@ const betterAuthVersion = rootManifest.workspaces.catalog["better-auth"];
 
 // Columns NTAuth adds on top of the generator output (spec 3.5).
 const NTAUTH_EXTENSIONS: Record<string, string[]> = {
-  user: ["status", "status_changed_at", "deleted_at"],
+  user: ["status", "status_changed_at", "deleted_at", "auth_generation"],
   session: ["mfa_verified_until"],
 };
 

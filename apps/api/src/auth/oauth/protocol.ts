@@ -4,9 +4,11 @@
 // - userinfo refuses revoked tokens and ended sessions (SEC-01: issuer from AUTH_BASE_URL only);
 // - revocation of a JWT access token is persisted by `jti` (Better Auth cannot revoke JWTs);
 // - a replayed code also revokes the access tokens issued from it (RFC 6749 4.1.2);
+// - a refresh rotation that overlaps a revocation of the user drops what it minted (V2-04);
 // - every protocol outcome is audited with the server request ID (SEC-06, P7 step 12).
 import { APIError, type BetterAuthPlugin } from "better-auth";
 import { createAuthMiddleware, isAPIError } from "better-auth/api";
+import { readAuthGeneration, settledAuthGeneration } from "@neotamia/ntauth-database";
 import { revokeAccessTokenJti } from "@neotamia/ntauth-database/repositories/oauth";
 import type { JWTPayload } from "jose";
 import { recordOAuthEvent } from "./audit";
@@ -14,6 +16,7 @@ import {
   currentAuthorizationRequest,
   readAuthorizationCode,
   readRefreshToken,
+  revokeRefreshTokenRow,
   storedTokenHash,
   type AuthorizationCodeGrant,
   type RefreshTokenRecord,
@@ -42,6 +45,8 @@ interface TokenRequestState {
   code?: AuthorizationCodeGrant | null;
   codeId?: string;
   refresh?: RefreshTokenRecord | null;
+  /** `user.auth_generation` of the refresh token's user before the rotation (V2-04). */
+  generation?: number;
 }
 
 /** Structural check: the provider throws the `@better-auth/core` class, not this package's copy. */
@@ -147,6 +152,42 @@ async function revokeCodeTokens(runtime: OAuthRuntime, codeId: string, clientId:
   return revoked;
 }
 
+/**
+ * A revocation of the user committed while this refresh rotated (V2-04): the successor row escaped
+ * its UPDATE, so it is revoked here, with the access token minted next to it.
+ */
+async function dropMintedTokens(
+  runtime: OAuthRuntime,
+  presented: RefreshTokenRecord,
+  minted: unknown,
+  payload: JWTPayload | undefined
+): Promise<void> {
+  const now = runtime.clock.now();
+  const successor = typeof minted === "string" ? await readRefreshToken(runtime.db, minted) : null;
+  if (successor) await revokeRefreshTokenRow(runtime.db, successor.id, now);
+  if (typeof payload?.jti === "string" && typeof payload.exp === "number") {
+    await revokeAccessTokenJti(
+      runtime.db,
+      {
+        jti: payload.jti,
+        clientId: presented.clientId,
+        sessionId: typeof payload.sid === "string" ? payload.sid : null,
+        userId: presented.userId,
+        expiresAt: new Date(payload.exp * 1000),
+      },
+      now
+    );
+  }
+}
+
+/** The answer Better Auth gives for a revoked refresh token (RFC 6749 5.2). */
+function revokedDuringRotation(): Response {
+  return Response.json(
+    { error: "invalid_grant", error_description: "invalid refresh token" },
+    { status: 400, headers: { "cache-control": "no-store", pragma: "no-cache" } }
+  );
+}
+
 function decodePayload(token: unknown): JWTPayload | undefined {
   if (typeof token !== "string") return undefined;
   const part = token.split(".")[1];
@@ -213,6 +254,9 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
               state.code = await readAuthorizationCode(runtime.db, code);
             } else if (state.grantType === "refresh_token" && refresh) {
               state.refresh = await readRefreshToken(runtime.db, refresh);
+              if (state.refresh && !state.refresh.revoked) {
+                state.generation = await readAuthGeneration(runtime.db, state.refresh.userId);
+              }
             }
             tokenRequests.set(context.request, state);
           }),
@@ -350,8 +394,22 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
               request: context.request,
             };
             if (!isApiError(returned)) {
-              const tokens = (returned ?? {}) as { access_token?: unknown; scope?: unknown };
+              const tokens = (returned ?? {}) as { access_token?: unknown; refresh_token?: unknown; scope?: unknown };
               const payload = decodePayload(tokens.access_token);
+              if (state.refresh && state.generation !== undefined) {
+                // Waits for any revocation of the user still in flight, then compares (V2-04).
+                const settled = await settledAuthGeneration(runtime.db, state.refresh.userId);
+                if (settled !== state.generation) {
+                  await dropMintedTokens(runtime, state.refresh, tokens.refresh_token, payload);
+                  await recordOAuthEvent(runtime, {
+                    ...base,
+                    action: "oauth.token.denied",
+                    outcome: "denied",
+                    metadata: { grantType: state.grantType, error: "invalid_grant" },
+                  });
+                  return revokedDuringRotation();
+                }
+              }
               const codeId = state.codeId ?? state.refresh?.authorizationCodeId ?? undefined;
               if (payload && codeId) await rememberCodeToken(runtime, codeId, payload);
               const scopes = typeof tokens.scope === "string" ? tokens.scope : undefined;

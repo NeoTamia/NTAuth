@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { recordAudit } from "../../audit";
+import { bumpAuthGeneration } from "../../auth-generation";
 import type { Transaction } from "../../client";
 import { DomainError } from "../../errors";
 import type { Outbox } from "../../outbox";
@@ -173,6 +174,8 @@ export async function changePassword(
  * offline family (lot L4).
  */
 async function revokeRefreshTokens(tx: Transaction, userId: string, now: Date, keepSessionId?: string) {
+  // First: a rotation in flight then drops the token it mints (V2-04).
+  await bumpAuthGeneration(tx, userId);
   const live = and(eq(oauthRefreshToken.userId, userId), isNull(oauthRefreshToken.revoked));
   const offline = sql`'offline_access' = any(${oauthRefreshToken.scopes})`;
   const scope = keepSessionId

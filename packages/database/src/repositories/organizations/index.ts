@@ -85,7 +85,14 @@ export * from "./access";
 export * from "./invitations";
 export * from "./members";
 export * from "./organizations";
-export { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type Page, type PageInput, type RequestActor } from "./shared";
+export {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  revokeOrganizationTokens,
+  type Page,
+  type PageInput,
+  type RequestActor,
+} from "./shared";
 // The package exports repositories by directory (`repositories/<domain>`), so the audit reads of
 // `repositories/audit-read.ts` are published from here.
 export * from "../audit-read";

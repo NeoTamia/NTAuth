@@ -7,6 +7,7 @@ publie une migration à la fois sur `rewrite/v2` (avec `down.sql`), puis les lot
 
 Une demande doit rester compatible avec la version précédente de l'application (CODING_STANDARDS).
 
-| Date       | Lot                           | Table                     | Changement            | Raison                                                                                              | Statut                                      |
-| ---------- | ----------------------------- | ------------------------- | --------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| 2026-12-25 | L4 (décision du propriétaire) | `oauth_token_revocations` | `session_id` nullable | révoquer par `jti` un access token sans `sid` (refresh `offline_access` après la fin de la session) | fait : `20261225104631_offline_revocations` |
+| Date       | Lot                           | Table                     | Changement                                   | Raison                                                                                                                      | Statut                                      |
+| ---------- | ----------------------------- | ------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| 2026-12-25 | L4 (décision du propriétaire) | `oauth_token_revocations` | `session_id` nullable                        | révoquer par `jti` un access token sans `sid` (refresh `offline_access` après la fin de la session)                         | fait : `20261225104631_offline_revocations` |
+| 2026-12-25 | audit v2 (V2-04)              | `user`                    | `auth_generation integer not null default 0` | génération de révocation : une rotation de refresh en vol revérifie qu'aucune révocation de l'utilisateur ne l'a chevauchée | fait : `20261225133956_auth_generation`     |

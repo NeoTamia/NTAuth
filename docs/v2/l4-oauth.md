@@ -106,6 +106,16 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
     metadata; it advertises `none`, `client_secret_basic`, `client_secret_post` and the prompts
     `none`, `login`, `consent`. `/.well-known/openid-configuration` and
     `/.well-known/oauth-authorization-server/api/auth` are mounted at the root by `oauthRoutes`.
+14. **Refresh rotation against revocations (V2-04).** Better Auth rotates a refresh token in two
+    autocommitted statements (revoke the presented row, insert the successor); a revocation is one
+    UPDATE and could fall between them. Every revocation of a user's refresh tokens
+    (`revokeUserAuthState`, password change and reset, a member's suspension or removal) first bumps
+    `user.auth_generation`, which holds the user row lock until it commits. The token before-hook
+    reads the generation; the after-hook reads it again with `FOR SHARE`, so it waits for a revocation
+    in flight. A change revokes the successor and the access token minted with it, audits
+    `oauth.token.denied` and answers `400 invalid_grant`. A revocation that locks the row after that
+    read starts its UPDATE after the successor was committed and revokes it itself. An organization
+    suspension (all members) relies on the status checks of the next refresh and of the claims.
 
 ## Deviations from the spec
 

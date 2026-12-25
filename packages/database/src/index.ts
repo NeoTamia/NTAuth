@@ -1,4 +1,5 @@
 export * from "./audit";
+export * from "./auth-generation";
 export * from "./bootstrap-admin";
 export * from "./client";
 export * from "./errors";
