@@ -3,7 +3,7 @@
 // Hashing and verification come from Better Auth through the caller, so this package never
 // depends on it and never sees a plain password it does not need.
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull, ne, or } from "drizzle-orm";
+import { and, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { recordAudit } from "../../audit";
 import type { Transaction } from "../../client";
 import { DomainError } from "../../errors";
@@ -166,14 +166,17 @@ export async function changePassword(
 }
 
 /**
- * Revokes the user's live OAuth refresh tokens, except those of `keepSessionId`. They must go before
- * the sessions: deleting a session only nulls `session_id` on its refresh tokens. Access tokens
- * expire within 15 minutes and are rechecked against the session (lot L4).
+ * Revokes the user's live OAuth refresh tokens, except the session-bound ones of `keepSessionId`:
+ * an `offline_access` family outlives sessions, so it goes even when issued in the kept session.
+ * They must go before the sessions: deleting a session only nulls `session_id` on its refresh
+ * tokens. Access tokens expire within 15 minutes and are rechecked against the session or the
+ * offline family (lot L4).
  */
 async function revokeRefreshTokens(tx: Transaction, userId: string, now: Date, keepSessionId?: string) {
   const live = and(eq(oauthRefreshToken.userId, userId), isNull(oauthRefreshToken.revoked));
+  const offline = sql`'offline_access' = any(${oauthRefreshToken.scopes})`;
   const scope = keepSessionId
-    ? and(live, or(isNull(oauthRefreshToken.sessionId), ne(oauthRefreshToken.sessionId, keepSessionId)))
+    ? and(live, or(isNull(oauthRefreshToken.sessionId), ne(oauthRefreshToken.sessionId, keepSessionId), offline))
     : live;
   const rows = await tx
     .update(oauthRefreshToken)

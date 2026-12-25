@@ -1,6 +1,7 @@
 // The real AccessTokenVerifier (spec 6.3, SEC-01, SEC-14): signature against the signing keys kept
 // in memory (reloaded on an unknown `kid`, never per request), issuer fixed to AUTH_BASE_URL, exact
-// claim set, then one SQL query for the session, the user and the `jti` revocation.
+// claim set, then one SQL query for the session (or the offline refresh family), the user and the
+// `jti` revocation.
 import { AccessTokenClaimsSchema, type AccessTokenClaims } from "@neotamia/ntauth-contracts";
 import { DomainError, type Database } from "@neotamia/ntauth-database";
 import { audienceForService } from "@neotamia/permissions";
@@ -22,10 +23,26 @@ export interface NTAuthAccessTokenVerifier extends AccessTokenVerifier {
    * `audience`, when given, must be one of the `aud` values.
    */
   verifySignature(token: string, options?: { audience?: string; typ?: string }): Promise<JWTPayload>;
-  /** Session alive, user active and `jti` not revoked, in one query. */
-  isActive(claims: { sid: string; sub: string; jti: string }): Promise<boolean>;
+  /** User active, `jti` not revoked and session alive (or offline family alive), in one query. */
+  isActive(claims: ActiveTokenClaims): Promise<boolean>;
   /** Drops the cached keys (after a rotation); the next verification reloads them. */
   invalidate(): void;
+}
+
+/** The claims `isActive` reads. */
+export type ActiveTokenClaims = Pick<
+  AccessTokenClaims,
+  "sid" | "sub" | "jti" | "client_id" | "organization_id" | "scope"
+>;
+
+/**
+ * A token is active while the NTAuth session named by `sid` lives. A token granted `offline_access`
+ * is also active while its refresh family lives (a live, unexpired refresh token of the same user,
+ * client and organization): it survives sign-out and session expiry, and dies with the family
+ * (password change or reset, suspension, deletion, admin revocation, RFC 7009 revocation, replay).
+ */
+function hasOfflineAccess(scope: string): boolean {
+  return scope.split(" ").includes("offline_access");
 }
 
 interface CachedKey {
@@ -92,13 +109,26 @@ export function createNTAuthAccessTokenVerifier(options: {
     return payload;
   }
 
-  async function isActive(claims: { sid: string; sub: string; jti: string }): Promise<boolean> {
+  async function isActive(claims: ActiveTokenClaims): Promise<boolean> {
     const now = clock.now();
+    const offlineFamily = hasOfflineAccess(claims.scope)
+      ? sql`or exists(
+            select 1 from oauth_refresh_token r
+            where r.user_id = u.id and r.client_id = ${claims.client_id} and r.reference_id = ${claims.organization_id}
+              and r.revoked is null and r.expires_at > ${now} and 'offline_access' = any(r.scopes)
+          )`
+      : sql``;
     const rows = await db.execute<{ active: boolean; revoked: boolean }>(sql`
       select
         exists(
-          select 1 from "session" s join "user" u on u.id = s.user_id
-          where s.id = ${claims.sid} and s.user_id = ${claims.sub} and s.expires_at > ${now} and u.status = 'active'
+          select 1 from "user" u
+          where u.id = ${claims.sub} and u.status = 'active' and (
+            exists(
+              select 1 from "session" s
+              where s.id = ${claims.sid ?? null} and s.user_id = u.id and s.expires_at > ${now}
+            )
+            ${offlineFamily}
+          )
         ) as active,
         exists(
           select 1 from oauth_token_revocations r where r.jti = ${claims.jti} and r.expires_at > ${now}

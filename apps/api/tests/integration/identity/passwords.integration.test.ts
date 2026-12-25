@@ -34,8 +34,11 @@ beforeEach(async () => {
 
 const anonymous = () => browser(harness.runtime);
 
-/** A live OAuth refresh token per session of the user, as the provider of lot L4 stores them. */
-async function seedRefreshTokens(userId: string): Promise<void> {
+/**
+ * A live OAuth refresh token per session of the user, as the provider of lot L4 stores them; with
+ * `offline`, an `offline_access` one per session too.
+ */
+async function seedRefreshTokens(userId: string, options: { offline?: boolean } = {}): Promise<void> {
   const { db } = harness.runtime.connection;
   await db
     .insert(schema.oauthClient)
@@ -52,6 +55,17 @@ async function seedRefreshTokens(userId: string): Promise<void> {
       expiresAt: new Date(Date.now() + 86_400_000),
       scopes: ["openid"],
     });
+    if (options.offline) {
+      await db.insert(schema.oauthRefreshToken).values({
+        id: `rt_offline_${row.id}`,
+        token: fixtures.opaqueToken(),
+        clientId: "test-client",
+        sessionId: row.id,
+        userId,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        scopes: ["openid", "offline_access"],
+      });
+    }
   }
 }
 
@@ -110,7 +124,7 @@ describe("P4 and SEC-25 password recovery", () => {
     const alice = await createUserWithPassword(harness.runtime);
     await signIn(harness.runtime, alice);
     await signIn(harness.runtime, alice);
-    await seedRefreshTokens(alice.id);
+    await seedRefreshTokens(alice.id, { offline: true });
     await anonymous().post("/api/v1/password/forgot", { email: alice.email.toUpperCase() });
     const token = await lastResetToken();
     const password = fixtures.password();
@@ -195,7 +209,7 @@ describe("P4 authenticated password change", () => {
     const alice = await createUserWithPassword(harness.runtime);
     const other = await signIn(harness.runtime, alice);
     const client = await signIn(harness.runtime, alice);
-    await seedRefreshTokens(alice.id);
+    await seedRefreshTokens(alice.id, { offline: true });
     const password = fixtures.password();
 
     const wrong = await client.post("/api/v1/password/change", {
@@ -213,8 +227,9 @@ describe("P4 authenticated password change", () => {
     expect(changed.status).toBe(204);
     const [kept] = await sessionsOf(alice.id);
     expect(await sessionsOf(alice.id)).toHaveLength(1);
-    // Only the refresh token of the current session survives.
-    expect((await liveRefreshTokens(alice.id)).map(row => row.sessionId)).toEqual([kept?.id ?? "missing"]);
+    // Only the session-bound refresh token of the current session survives: offline_access
+    // families outlive sessions, so a password change ends them all, the current session's included.
+    expect((await liveRefreshTokens(alice.id)).map(row => row.id)).toEqual([`rt_${kept?.id ?? "missing"}`]);
     expect((await client.get("/api/v1/me")).status).toBe(200);
     expect((await other.get("/api/v1/me")).status).toBe(401);
     await signIn(harness.runtime, { email: alice.email, password });

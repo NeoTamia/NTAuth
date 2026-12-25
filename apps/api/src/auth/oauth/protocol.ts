@@ -134,11 +134,12 @@ async function revokeCodeTokens(runtime: OAuthRuntime, codeId: string, clientId:
   let revoked = 0;
   for (const entry of entries) {
     const token = JSON.parse(entry) as { jti: string; exp: number; sid?: unknown; sub?: unknown };
-    if (typeof token.sid !== "string" || typeof token.sub !== "string") continue;
+    if ((token.sid !== undefined && typeof token.sid !== "string") || typeof token.sub !== "string") continue;
+    const sessionId = typeof token.sid === "string" ? token.sid : null;
     // oxlint-disable-next-line eslint/no-await-in-loop -- a few tokens per code at most.
     await revokeAccessTokenJti(
       runtime.db,
-      { jti: token.jti, clientId, sessionId: token.sid, userId: token.sub, expiresAt: new Date(token.exp * 1000) },
+      { jti: token.jti, clientId, sessionId, userId: token.sub, expiresAt: new Date(token.exp * 1000) },
       runtime.clock.now()
     );
     revoked += 1;
@@ -230,9 +231,27 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
             } catch {
               throw invalidToken();
             }
-            const { sid, sub, jti } = payload as { sid?: unknown; sub?: unknown; jti?: unknown };
-            if (typeof sid !== "string" || typeof sub !== "string" || typeof jti !== "string") throw invalidToken();
-            if (!(await runtime.verifier.isActive({ sid, sub, jti }))) throw invalidToken();
+            const claims = payload as Record<string, unknown>;
+            const { sid, sub, jti, client_id: clientId, organization_id: organizationId, scope } = claims;
+            if (
+              (sid !== undefined && typeof sid !== "string") ||
+              typeof sub !== "string" ||
+              typeof jti !== "string" ||
+              typeof clientId !== "string" ||
+              typeof organizationId !== "string" ||
+              typeof scope !== "string"
+            ) {
+              throw invalidToken();
+            }
+            const active = await runtime.verifier.isActive({
+              ...(sid === undefined ? {} : { sid }),
+              sub,
+              jti,
+              client_id: clientId,
+              organization_id: organizationId,
+              scope,
+            });
+            if (!active) throw invalidToken();
           }),
         },
         {
@@ -423,14 +442,20 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
             const { jti, sid, sub, exp, client_id: tokenClient } = (payload ?? {}) as Record<string, unknown>;
             if (
               typeof jti === "string" &&
-              typeof sid === "string" &&
+              (sid === undefined || typeof sid === "string") &&
               typeof sub === "string" &&
               typeof exp === "number" &&
               tokenClient === clientId
             ) {
               await revokeAccessTokenJti(
                 runtime.db,
-                { jti, clientId, sessionId: sid, userId: sub, expiresAt: new Date(exp * 1000) },
+                {
+                  jti,
+                  clientId,
+                  sessionId: typeof sid === "string" ? sid : null,
+                  userId: sub,
+                  expiresAt: new Date(exp * 1000),
+                },
                 runtime.clock.now()
               );
               await recordOAuthEvent(runtime, {

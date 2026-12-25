@@ -148,8 +148,9 @@ export async function consentOrganization(
 
 /**
  * Claims of every access token, checked again at each code exchange and each refresh (SEC-19,
- * SEC-22, SEC-24): live session, active user, the client's service audience and access scope,
- * then membership, organization and grant. Any failure is `invalid_grant`.
+ * SEC-22, SEC-24): live session unless `offline_access` was granted, active user, the client's
+ * service audience and access scope, then membership, organization and grant. Any failure is
+ * `invalid_grant`.
  */
 export async function accessTokenClaims(
   runtime: OAuthRuntime,
@@ -160,9 +161,9 @@ export async function accessTokenClaims(
 ): Promise<{ organization_id: string; service: string }> {
   const { user, client, grantType, referenceId, sessionId } = input;
   if (!user || (grantType !== "authorization_code" && grantType !== "refresh_token")) throw invalidGrant();
-  // A refresh token outlives its session only with offline_access; NTAuth refuses that case too:
-  // signing out, a suspension or a revoked session ends every token of the session.
-  if (!sessionId) throw invalidGrant();
+  // Standard OIDC: only an offline_access refresh family outlives its session (sign-out, session
+  // revocation or expiry). Better Auth already ends the session-bound ones; this keeps it closed.
+  if (!sessionId && !input.scopes.includes("offline_access")) throw invalidGrant();
   const service = typeof client.referenceId === "string" ? client.referenceId : null;
   const audience = service ? audienceForService(service) : undefined;
   if (!service || !audience) throw invalidGrant();

@@ -19,6 +19,7 @@ import {
   capturedLogs,
   createOAuthRuntime,
   decodeJwt,
+  elevatedAdmin,
   exchangeCode,
   formPost,
   nextLocation,
@@ -280,17 +281,12 @@ describe("P7 authorization code + PKCE", () => {
     expect(tokens.body.error).toBe("invalid_grant");
   });
 
-  test("SEC-24 refresh after user suspension, sign-out or membership removal: invalid_grant", async () => {
+  test("SEC-24 refresh after user suspension or membership removal: invalid_grant", async () => {
     const suspended = await tokensFor(fixture.acme.id);
     await setUserStatus(runtime, fixture.alice.id, "suspended");
     expect((await refresh(backend(runtime), suspended.tokens.refresh_token)).body.error).toBe("invalid_grant");
     expect(await verifyCode(suspended.tokens.access_token)).toBe("INVALID_TOKEN");
     await setUserStatus(runtime, fixture.alice.id, "active");
-
-    const signedOut = await tokensFor(fixture.acme.id);
-    await signedOut.client.post("/api/auth/sign-out", {});
-    expect((await refresh(backend(runtime), signedOut.tokens.refresh_token)).body.error).toBe("invalid_grant");
-    expect(await verifyCode(signedOut.tokens.access_token)).toBe("INVALID_TOKEN");
 
     const removed = await tokensFor(fixture.beta.id);
     await fixture.world.suspendMembership(fixture.alice.id, fixture.beta.id);
@@ -355,7 +351,7 @@ describe("P7 authorization code + PKCE", () => {
     expect(unknown.status).toBe(200);
   });
 
-  test("P7 logout with a registered post_logout_redirect_uri ends the session and its tokens", async () => {
+  test("P7 logout with a registered post_logout_redirect_uri ends the session; offline_access outlives it", async () => {
     const { client, tokens } = await tokensFor(fixture.acme.id);
     const params = new URLSearchParams({
       id_token_hint: tokens.id_token,
@@ -368,8 +364,12 @@ describe("P7 authorization code + PKCE", () => {
     expect(`${target.origin}${target.pathname}`).toBe(POST_LOGOUT_URI);
     expect(target.searchParams.get("state")).toBe("bye");
     expect((await client.get<unknown>("/api/auth/get-session")).body).toBeNull();
-    expect((await refresh(backend(runtime), tokens.refresh_token)).body.error).toBe("invalid_grant");
-    expect(await verifyCode(tokens.access_token)).toBe("INVALID_TOKEN");
+    // Standard OIDC (docs/v2/l4-oauth.md): the RP-initiated logout ends the NTAuth session, not the
+    // offline_access family; an RP that wants it gone revokes its refresh token (RFC 7009).
+    expect(await verifyCode(tokens.access_token)).toBe("ok");
+    const refreshed = await refresh(backend(runtime), tokens.refresh_token);
+    expect(refreshed.status).toBe(200);
+    expect(decodeJwt(refreshed.body.access_token).payload.sid).toBeUndefined();
     expect(await auditActions(runtime)).toContain("oauth.logout");
   });
 
@@ -450,6 +450,153 @@ describe("P7 authorization code + PKCE", () => {
     }
   });
 });
+
+describe("offline_access (standard OIDC refresh semantics)", () => {
+  const ONLINE_SCOPES = "openid profile email ntscout:access";
+
+  test("SEC-24 an offline_access family survives sign-out: rotation, no sid, verifier and userinfo accept it", async () => {
+    const { client, tokens } = await tokensFor(fixture.acme.id);
+    await client.post("/api/auth/sign-out", {});
+    expect((await client.get<unknown>("/api/auth/get-session")).body).toBeNull();
+    expect(await verifyCode(tokens.access_token)).toBe("ok");
+
+    const first = await refresh(backend(runtime), tokens.refresh_token);
+    expect(first.status).toBe(200);
+    expect(first.body.refresh_token).not.toBe(tokens.refresh_token);
+    const claims = decodeJwt(first.body.access_token).payload;
+    expect(claims.sid).toBeUndefined();
+    expect(claims).toMatchObject({ organization_id: fixture.acme.id, service: "ntscout", sub: fixture.alice.id });
+    expect(String(claims.scope).split(" ")).toContain("offline_access");
+    expect(decodeJwt(first.body.id_token).payload.sid).toBeUndefined();
+    expect(await verifyCode(first.body.access_token)).toBe("ok");
+    expect(await userinfoStatus(first.body.access_token)).toBe(200);
+
+    // RFC 7009 still revokes that access token by jti, with no session to record.
+    const revoked = await formPost(backend(runtime), "/api/auth/oauth2/revoke", {
+      client_id: "ntscout",
+      token: first.body.access_token,
+      token_type_hint: "access_token",
+    });
+    expect(revoked.status).toBe(200);
+    expect(await verifyCode(first.body.access_token)).toBe("INVALID_TOKEN");
+    const [row] = await runtime.connection.db
+      .select()
+      .from(schema.oauthTokenRevocations)
+      .where(eq(schema.oauthTokenRevocations.jti, String(claims.jti)));
+    expect(row).toMatchObject({ clientId: "ntscout", userId: fixture.alice.id, sessionId: null });
+
+    // Rotation and replay detection still hold without a session: the replay ends the family.
+    const second = await refresh(backend(runtime), first.body.refresh_token);
+    expect(second.status).toBe(200);
+    const replay = await refresh(backend(runtime), first.body.refresh_token);
+    expect(replay.body.error).toBe("invalid_grant");
+    expect((await refresh(backend(runtime), second.body.refresh_token)).body.error).toBe("invalid_grant");
+    expect(await verifyCode(second.body.access_token)).toBe("INVALID_TOKEN");
+    expect(await userinfoStatus(second.body.access_token)).toBe(401);
+    expect(await auditActions(runtime)).toContain("oauth.refresh.replay_detected");
+  });
+
+  test("SEC-24 an offline_access family survives session revocation and session expiry", async () => {
+    const revoked = await tokensFor(fixture.acme.id);
+    expect((await revoked.client.post("/api/auth/revoke-sessions", {})).status).toBe(200);
+    expect((await revoked.client.get<unknown>("/api/auth/get-session")).body).toBeNull();
+    expect((await refresh(backend(runtime), revoked.tokens.refresh_token)).status).toBe(200);
+
+    const expired = await tokensFor(fixture.beta.id);
+    const sid = String(decodeJwt(expired.tokens.access_token).payload.sid);
+    await runtime.connection.db
+      .update(schema.session)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.session.id, sid));
+    const refreshed = await refresh(backend(runtime), expired.tokens.refresh_token);
+    expect(refreshed.status).toBe(200);
+    expect(decodeJwt(refreshed.body.access_token).payload).toMatchObject({ organization_id: fixture.beta.id });
+    expect(decodeJwt(refreshed.body.access_token).payload.sid).toBeUndefined();
+  });
+
+  test("SEC-24 without offline_access: no refresh token, and the access token ends with the session", async () => {
+    const { client, tokens } = await tokensFor(fixture.acme.id, ONLINE_SCOPES);
+    expect(tokens.refresh_token).toBeUndefined();
+    expect(tokens.scope.split(" ")).not.toContain("offline_access");
+    expect(await verifyCode(tokens.access_token)).toBe("ok");
+    await client.post("/api/auth/sign-out", {});
+    expect(await verifyCode(tokens.access_token)).toBe("INVALID_TOKEN");
+    expect(await userinfoStatus(tokens.access_token)).toBe(401);
+  });
+
+  test("SEC-24 a refresh narrowed below offline_access is bound to the session and ends at sign-out", async () => {
+    // Better Auth issues a refresh token only while offline_access is in the family: the narrowed one
+    // is the last of its family, and it lives only as long as the session.
+    const { client, tokens } = await tokensFor(fixture.acme.id);
+    const narrowed = await refresh(backend(runtime), tokens.refresh_token, { scope: ONLINE_SCOPES });
+    expect(narrowed.status).toBe(200);
+    expect(narrowed.body.scope.split(" ")).not.toContain("offline_access");
+    expect(typeof narrowed.body.refresh_token).toBe("string");
+
+    await client.post("/api/auth/sign-out", {});
+    expect((await refresh(backend(runtime), narrowed.body.refresh_token)).body.error).toBe("invalid_grant");
+    expect(await verifyCode(narrowed.body.access_token)).toBe("INVALID_TOKEN");
+  });
+
+  test("SEC-24 an offline_access family ends with suspension, admin revocation, password change and deletion", async () => {
+    const admin = await elevatedAdmin(runtime, fixture.admin);
+    const alice = fixture.alice.id;
+
+    // Each family is first detached from its session, to show the session is not what ends it.
+    async function detachedFamily(organizationId = fixture.acme.id) {
+      const granted = await tokensFor(organizationId);
+      await granted.client.post("/api/auth/sign-out", {});
+      return granted.tokens;
+    }
+    async function expectEnded(tokens: { refresh_token: string; access_token: string }, event: string) {
+      const refused = await refresh(backend(runtime), tokens.refresh_token);
+      expect({ event, error: refused.body.error }).toEqual({ event, error: "invalid_grant" });
+      expect({ event, access: await verifyCode(tokens.access_token) }).toEqual({ event, access: "INVALID_TOKEN" });
+    }
+
+    const suspended = await detachedFamily();
+    expect((await admin.patch(`/api/v1/users/${alice}/status`, { status: "suspended" })).status).toBe(200);
+    await expectEnded(suspended, "suspension");
+    expect((await admin.patch(`/api/v1/users/${alice}/status`, { status: "active" })).status).toBe(200);
+
+    const revokedByAdmin = await detachedFamily();
+    expect((await admin.post(`/api/v1/users/${alice}/sessions/revoke`, {})).status).toBe(200);
+    await expectEnded(revokedByAdmin, "admin revocation");
+
+    // The password change keeps the current session, not an offline family issued in it.
+    const sameSession = browser(runtime);
+    const flow = await runAuthorization(sameSession, fixture.alice, { select: fixture.acme.id });
+    const changedTokens = (await exchangeCode(backend(runtime), flow)).body;
+    const newPassword = `${fixture.alice.password}-2`;
+    const changed = await sameSession.post("/api/v1/password/change", {
+      currentPassword: fixture.alice.password,
+      newPassword,
+    });
+    expect(changed.status).toBe(204);
+    expect((await refresh(backend(runtime), changedTokens.refresh_token)).body.error).toBe("invalid_grant");
+    fixture.alice.password = newPassword;
+
+    const removedFromBeta = await detachedFamily(fixture.beta.id);
+    await fixture.world.suspendMembership(alice, fixture.beta.id);
+    expect((await refresh(backend(runtime), removedFromBeta.refresh_token)).body.error).toBe("invalid_grant");
+
+    const grantRevoked = await detachedFamily();
+    await fixture.world.revokeGrant(alice, fixture.acme.id);
+    expect((await refresh(backend(runtime), grantRevoked.refresh_token)).body.error).toBe("invalid_grant");
+    await fixture.world.grant(alice, fixture.acme.id);
+
+    const deleted = await detachedFamily();
+    expect((await admin.delete(`/api/v1/users/${alice}`)).status).toBe(204);
+    await expectEnded(deleted, "deletion");
+  });
+});
+
+async function userinfoStatus(accessToken: string): Promise<number> {
+  const info = await backend(runtime).get("/api/auth/oauth2/userinfo", {
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  return info.status;
+}
 
 async function prepareOutsiderOrganization(): Promise<string> {
   const [row] = await runtime.connection.db

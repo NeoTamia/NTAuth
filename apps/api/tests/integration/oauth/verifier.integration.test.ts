@@ -40,6 +40,10 @@ beforeEach(async () => {
   claims = decodeJwt(token).payload;
 });
 
+function jti(): string {
+  return crypto.randomUUID().replaceAll("-", "");
+}
+
 function verifier() {
   const binding = oauthBindingOf(runtime.auth);
   if (!binding) throw new Error("OAuth extension missing");
@@ -122,7 +126,40 @@ describe("SEC-14 access token verifier", () => {
       .update(schema.user)
       .set({ status: "active" })
       .where(eq(schema.user.id, fixture.alice.id));
+    const online = await forge({
+      ...claims,
+      jti: crypto.randomUUID().replaceAll("-", ""),
+      scope: "openid ntscout:access",
+    });
+    expect(await outcome(online)).toBe("ok");
     await runtime.connection.db.delete(schema.session).where(eq(schema.session.id, String(claims.sid)));
+    // Without offline_access the token ends with its session; with it, with its refresh family.
+    expect(await outcome(online)).toBe("INVALID_TOKEN");
+    expect(await outcome(second)).toBe("ok");
+    await runtime.connection.db
+      .update(schema.oauthRefreshToken)
+      .set({ revoked: new Date() })
+      .where(eq(schema.oauthRefreshToken.userId, fixture.alice.id));
     expect(await outcome(second)).toBe("INVALID_TOKEN");
+  });
+
+  test("SEC-14 a token without sid is accepted only with offline_access and a live family of its organization", async () => {
+    const { sid: _sid, ...sessionless } = claims;
+    expect(await outcome(await forge({ ...sessionless, jti: jti() }))).toBe("ok");
+    expect(await outcome(await forge({ ...sessionless, jti: jti(), scope: "openid ntscout:access" }))).toBe(
+      "INVALID_TOKEN"
+    );
+    // The family is looked up by user, client and organization: another organization has none.
+    expect(await outcome(await forge({ ...sessionless, jti: jti(), organization_id: fixture.beta.id }))).toBe(
+      "INVALID_TOKEN"
+    );
+    expect(await outcome(await forge({ ...sessionless, jti: jti(), client_id: "other", azp: "other" }))).toBe(
+      "INVALID_TOKEN"
+    );
+    expect(await outcome(await forge({ ...claims, jti: jti(), sid: "" }))).toBe("INVALID_TOKEN");
+    const forged = await forge({ ...sessionless, jti: jti() });
+    queries.length = 0;
+    await verifier().verify(forged);
+    expect(queries).toHaveLength(1);
   });
 });
