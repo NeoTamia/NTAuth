@@ -1,7 +1,7 @@
 name: ntauth-production
 
-# Production stack on one host (spec 2.6): Caddy is the only published service; PostgreSQL and Redis
-# sit on an internal network. Every secret is a file under deploy/secrets/ (never an environment
+# Production stack on one host (spec 2.6): Caddy is the only published service; PostgreSQL, Redis
+# and the monitoring (Prometheus, Alertmanager, node exporter) sit on an internal network. Every secret is a file under deploy/secrets/ (never an environment
 # value). Deploy with `docker compose --env-file deploy/production.env -f compose.production.yaml`,
 # see deploy/README.md. Migrations run when the API starts (advisory lock, rollback on failure).
 
@@ -211,6 +211,107 @@ services:
     mem_limit: 128m
     cpus: 0.5
 
+  # Monitoring (docs/operations/alerts.md). Prometheus scrapes the API, the worker and the node
+  # exporter on the internal `data` network and evaluates deploy/observability/alerts.yml;
+  # Alertmanager sends the alerts to ntfy, the only one with outbound access (`egress`). None of
+  # them publishes a port or is routed by Caddy (SEC-33).
+  prometheus:
+    <<: *runtime
+    image: prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Whichever limit comes first: the oldest blocks are deleted.
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-1GB}
+      - --web.listen-address=:9090
+      # Base of the "Source" link in notifications: internal, never routed.
+      - --web.external-url=http://prometheus:9090/
+    volumes:
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    expose:
+      - "9090"
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 512m
+    cpus: 0.5
+
+  alertmanager:
+    <<: *runtime
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      # Notification log and silences, kept 5 days.
+      - --storage.path=/alertmanager
+      - --data.retention=120h
+      - --web.listen-address=:9093
+      # Single instance: no gossip listener.
+      - --cluster.listen-address=
+    secrets:
+      - ntfy_url
+      - ntfy_token
+    volumes:
+      - ./deploy/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    expose:
+      - "9093"
+    networks:
+      - data
+      # Outbound HTTPS to ntfy only.
+      - egress
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9093/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    mem_limit: 128m
+    cpus: 0.25
+
+  # Only the textfile collector, for ntauth_backup_last_success_timestamp_seconds written on the host
+  # by deploy/scripts/backup-postgres.sh (NTAuthBackupMissing, docs/operations/backups.md). It runs
+  # here rather than on the host because `data` is internal: Prometheus could not reach the host.
+  node-exporter:
+    <<: *runtime
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    user: "65534:65534"
+    command:
+      - --collector.disable-defaults
+      - --collector.textfile
+      - --collector.textfile.directory=/textfile
+      - --web.listen-address=:9100
+    volumes:
+      # Must exist (created by the first deployment, writable by the backup account): Docker would
+      # otherwise create it as root and the backup could never write its metric.
+      - type: bind
+        source: ${NODE_EXPORTER_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}
+        target: /textfile
+        read_only: true
+        bind:
+          create_host_path: false
+    expose:
+      - "9100"
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 64m
+    cpus: 0.1
+
 networks:
   data:
     internal: true
@@ -227,6 +328,8 @@ volumes:
   postgres-data:
   caddy-data:
   caddy-config:
+  prometheus-data:
+  alertmanager-data:
 
 secrets:
   database_url:
@@ -243,3 +346,7 @@ secrets:
     file: ./deploy/secrets/data_encryption_keys
   smtp_password:
     file: ./deploy/secrets/smtp_password
+  ntfy_url:
+    file: ./deploy/secrets/ntfy_url
+  ntfy_token:
+    file: ./deploy/secrets/ntfy_token

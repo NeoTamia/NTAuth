@@ -1,0 +1,52 @@
+# Alertmanager of compose.production.yaml (docs/operations/alerts.md#notifications). Every alert of
+# alerts.yml goes to one ntfy topic. Alertmanager has no ntfy integration of its own: it posts its
+# standard webhook body and ntfy renders it with its built-in `alertmanager` template (title
+# "Alert: <name>" or "Resolved: <name>", then severity, summary and start time per alert).
+# The topic URL and the access token are Compose secrets (deploy/secrets/ntfy_url, ntfy_token):
+# Alertmanager reads them from files, they never appear in this file, the Compose or the logs.
+route:
+  receiver: ntfy
+  # One notification per alert name: the ntfy title names it.
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: ntfy-critical
+
+receivers:
+  # Same topic and token for both; only the ntfy priority differs (critical ones ring the phone).
+  - name: ntfy
+    webhook_configs:
+      - url_file: /run/secrets/ntfy_url
+        send_resolved: true
+        # ntfy refuses messages over 4 KiB; the body reports how many alerts were left out.
+        max_alerts: 8
+        timeout: 10s
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/ntfy_token
+          http_headers:
+            X-Template:
+              values: [alertmanager]
+            X-Tags:
+              values: [ntauth]
+  - name: ntfy-critical
+    webhook_configs:
+      - url_file: /run/secrets/ntfy_url
+        send_resolved: true
+        max_alerts: 8
+        timeout: 10s
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/ntfy_token
+          http_headers:
+            X-Template:
+              values: [alertmanager]
+            X-Priority:
+              values: [high]
+            X-Tags:
+              values: [ntauth]

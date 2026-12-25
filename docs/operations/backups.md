@@ -35,9 +35,11 @@ au redémarrage si l'hôte était éteint).
    `sudo -u ntauth GNUPGHOME=/var/lib/ntauth/backup-gnupg gpg --import backup-public.asc`.
 2. `/etc/ntauth/backup.env` depuis `deploy/systemd/backup.env.example` (`0640`, `root:ntauth`,
    aucun secret) : empreinte de la clé, répertoires, rétention, `BACKUP_METRICS_FILE`.
-3. Node exporter de l'hôte lancé avec
-   `--collector.textfile.directory=/var/lib/node_exporter/textfile_collector`, répertoire inscriptible
-   par `ntauth`, et collecté par le job `node` de `deploy/observability/prometheus.yml`.
+3. Répertoire `/var/lib/node_exporter/textfile_collector` inscriptible par `ntauth`
+   (`deploy/README.md`, premier déploiement) : le service `node-exporter` de
+   `compose.production.yaml` le lit en lecture seule (`NODE_EXPORTER_TEXTFILE_DIR`) et le job `node`
+   de `deploy/observability/prometheus.yml` le collecte. Le node exporter est dans la Compose et non
+   sur l'hôte : le réseau `data` de Prometheus est interne et n'atteint pas l'hôte.
 4. Installer et activer :
 
    ```sh
