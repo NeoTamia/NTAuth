@@ -5,17 +5,17 @@ serveur : chaque étape marquée **(propriétaire)** attend son accord.
 
 ## 1. Ce qu'il reste avant `dev`
 
-### 1.1 Travail en cours sur `rewrite/v2`
+### 1.1 Travail sur `rewrite/v2`
 
-| Ticket                         | Sujet                                                                                        | État                |
-| ------------------------------ | -------------------------------------------------------------------------------------------- | ------------------- |
-| NTAUTH-139                     | type `App` allégé (TS7056), puis `413 PAYLOAD_TOO_LARGE`                                     | lot en cours        |
-| NTAUTH-128, 129, 134, 140      | rotation des secrets, audits de session, `503` sans PostgreSQL, tokens d'un client désactivé | lot en cours        |
-| NTAUTH-126, 127, 135, 136, 137 | matrice SEC-27, logs P3, suite navigateur, smoke et chaos en CI, badge                       | lot en cours        |
-| NTAUTH-130, 131, 133, 141      | restauration chronométrée, SBOM et signature, drizzle AOT, `environment`                     | lot en cours        |
-| NTAUTH-132, 138                | contrats du frontend, révocation du consentement                                             | après NTAUTH-139    |
-| NTAUTH-142                     | Prometheus et Alertmanager dans la Compose de production, webhook                            | à lancer            |
-| NTAUTH-125                     | charge SEC-16 sur le VPS cible                                                               | bloqué : pas de VPS |
+| Ticket                         | Sujet                                                                                        | État                   |
+| ------------------------------ | -------------------------------------------------------------------------------------------- | ---------------------- |
+| NTAUTH-139                     | type `App` allégé (TS7056), puis `413 PAYLOAD_TOO_LARGE`                                     | fusionné le 2026-12-25 |
+| NTAUTH-128, 129, 134, 140      | rotation des secrets, audits de session, `503` sans PostgreSQL, tokens d'un client désactivé | fusionné le 2026-12-25 |
+| NTAUTH-130, 131, 133, 141      | restauration chronométrée, SBOM et signature, drizzle AOT, `environment`                     | fusionné le 2026-12-25 |
+| NTAUTH-126, 127, 135, 136, 137 | matrice SEC-27, logs P3, suite navigateur, smoke et chaos en CI, badge                       | fusionné le 2026-12-26 |
+| NTAUTH-132, 138                | contrats du frontend, révocation du consentement                                             | fusionné le 2026-12-26 |
+| NTAUTH-142                     | Prometheus et Alertmanager dans la Compose de production, ntfy                               | en cours               |
+| NTAUTH-125                     | charge SEC-16 sur le VPS cible                                                               | bloqué : pas de VPS    |
 
 NTAUTH-124 (introspection RFC 7662) et NTAUTH-116 à 123 sont post-V1 : ils ne bloquent pas.
 
@@ -159,7 +159,11 @@ Prises le 2026-12-25 :
    moment de la fusion vers `dev`.
 3. **Récepteur des alertes** : ntfy (NTAUTH-142).
 4. **npm** : pas de publication pour l'instant (l'organisation `@neotamia` existe) ;
-   `npm-release.yaml` ne se lance plus qu'à la main, en dry run.
+   `npm-release.yaml` ne se lance plus qu'à la main, en dry run. Vérifié le 2026-12-26 : aucun
+   secret `NPM_TOKEN` sur le dépôt, `@neotamia/permissions` et `@neotamia/elysia-auth` absents du
+   registre. `@neotamia/nook-run` (NTNook) publie déjà par trusted publishing : il suffira d'une
+   première version de chaque package (token granulaire temporaire, ou `npm publish` manuel du
+   propriétaire), puis du trusted publisher.
 5. **Rotation de `BETTER_AUTH_SECRETS`** (NTAUTH-128) : commande opérateur explicite, le mode
    `emergency` supprime toutes les sessions, TM-19 en « Mitigated » : validé tel quel.
 6. **Issue amont Bun** (NTAUTH-133) : ne pas l'ouvrir pour l'instant ; aucun doublon trouvé.
