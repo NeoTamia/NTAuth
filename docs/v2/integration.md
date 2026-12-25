@@ -91,6 +91,10 @@ identifiants, aucun autre schéma ; comparaison exacte à l'autorisation (décis
 | `deploy/scripts/smoke-production.sh`  | SEC-33 : images construites, Compose de production, P1 en conteneur, routage public                                                                                                                                                                                                                       |
 | `cd apps/web && bunx playwright test` | suite de L6 sur l'adaptateur en mémoire (inchangée, verte)                                                                                                                                                                                                                                                |
 
+`test:e2e` écoute sur 58100 (web), 58180 et 58181 (API, worker), 58190 (resource server) et 58143
+(RP). Pour lancer la suite depuis plusieurs worktrees en même temps, `E2E_PORT_OFFSET=<n>` décale
+tous ces ports de `n`.
+
 ### Stack Nook en HTTPS (domaines réels)
 
 Base et Redis de dev (`docker compose up -d postgres redis`, volume `postgres18-data`), puis :

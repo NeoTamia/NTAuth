@@ -5,12 +5,14 @@ import { randomBytes } from "node:crypto";
 // Redis, the production build of the web app, the test resource server of lot L5 and the NTScout
 // test relying party (HTTPS, tooling/e2e/ntscout-rp). The browser only talks to the web origin,
 // which proxies /api/** to the API (spec 2.6), so the issuer is the web origin. Dedicated ports:
-// 8080 and 3100 are often taken locally.
-const apiPort = 58180;
-const webPort = 58100;
-const resourcePort = 58190;
-const rpPort = 58143;
-const workerPort = 58181;
+// 8080 and 3100 are often taken locally. `E2E_PORT_OFFSET` shifts them all, so that runs from
+// several worktrees do not collide.
+const portOffset = Number(process.env.E2E_PORT_OFFSET ?? 0);
+const apiPort = 58180 + portOffset;
+const webPort = 58100 + portOffset;
+const resourcePort = 58190 + portOffset;
+const rpPort = 58143 + portOffset;
+const workerPort = 58181 + portOffset;
 const apiBaseURL = `http://127.0.0.1:${apiPort}`;
 const webBaseURL = `http://127.0.0.1:${webPort}`;
 const issuer = `${webBaseURL}/api/auth`;
