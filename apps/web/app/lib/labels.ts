@@ -94,3 +94,19 @@ export const OUTCOME_LABELS: Record<"success" | "denied" | "failure", { label: s
   denied: { label: "Refusé", tone: "warning" },
   failure: { label: "Échec", tone: "danger" },
 };
+
+/** "d'Acme", "de Globex": the French preposition before a name, elided before a vowel or a mute h. */
+export function ofName(name: string): string {
+  return /^[aeiouyhàâäéèêëîïôöùûü]/i.test(name) ? `d'${name}` : `de ${name}`;
+}
+
+export const ROLE_OPTIONS_ALL: readonly { value: OrganizationRole; label: string }[] = [
+  { value: "member", label: ROLE_LABELS.member },
+  { value: "admin", label: ROLE_LABELS.admin },
+  { value: "owner", label: ROLE_LABELS.owner },
+];
+
+/** Roles an actor may give: only an owner (or a platform admin) may hand out "owner" (spec 1.3). */
+export function roleOptions(canManageOwners: boolean): { value: OrganizationRole; label: string }[] {
+  return ROLE_OPTIONS_ALL.filter(option => canManageOwners || option.value !== "owner");
+}
