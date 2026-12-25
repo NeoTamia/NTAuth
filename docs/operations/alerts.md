@@ -5,6 +5,21 @@ Règles : `deploy/observability/alerts.yml` (Prometheus sur le réseau Compose `
 (SEC-33). Les journaux sont du JSON à événements nommés, corrélés par `requestId` (également dans
 l'en-tête `x-request-id` et dans chaque problème RFC 9457).
 
+## Validation des règles
+
+Les règles et leurs tests unitaires (`deploy/observability/alerts.test.yml`) se vérifient avec
+`promtool`, dans l'image Prometheus (job CI `operations`) :
+
+```sh
+promtool() {
+  docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" \
+    prom/prometheus:v3.7.3@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038 "$@"
+}
+promtool check config /etc/prometheus/prometheus.yml
+promtool check rules /etc/prometheus/alerts.yml
+promtool test rules /etc/prometheus/alerts.test.yml
+```
+
 ## API indisponible
 
 `NTAuthApiDown`. `docker compose ... ps api` puis `logs --tail=200 api`. Un événement
@@ -51,7 +66,12 @@ trafic est légitime.
 
 ## Sauvegardes
 
-`NTAuthBackupMissing` : voir `backups.md`.
+`NTAuthBackupMissing` : aucune sauvegarde réussie depuis 26 h, ou métrique
+`ntauth_backup_last_success_timestamp_seconds` absente (timer non installé, `BACKUP_METRICS_FILE`
+non défini, node exporter non collecté). `systemctl status ntauth-backup.timer`, puis
+`journalctl -u ntauth-backup.service` : une erreur de `pg_dump`, de GPG (clé publique absente du
+trousseau) ou de disque plein arrête le service avant la purge. Relancer avec
+`systemctl start ntauth-backup.service` une fois corrigé. Voir `backups.md`.
 
 ## Sécurité
 

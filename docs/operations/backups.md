@@ -17,9 +17,41 @@ BACKUP_DIR=/srv/ntauth/backups BACKUP_RETENTION_DAYS=30 deploy/scripts/prune-bac
   ne permet pas de les relire. Sauvegarder les fichiers de `deploy/secrets/` à part, dans un coffre,
   jamais avec les dumps. Aucun token d'invitation ou de reset utilisable n'est dans un dump (SEC-11 :
   seuls des hash et des payloads chiffrés effacés en fin de vie).
-- Planifier les deux commandes par un timer systemd quotidien, et exporter
-  `ntauth_backup_last_success_timestamp_seconds` (date du dernier manifeste) pour l'alerte
-  `NTAuthBackupMissing`.
+- Avec `BACKUP_METRICS_FILE`, une sauvegarde réussie écrit
+  `ntauth_backup_last_success_timestamp_seconds` (date du manifeste) dans ce fichier, de façon
+  atomique et en `0644`. Un échec ne le touche pas : l'alerte `NTAuthBackupMissing` se déclenche quand
+  la dernière réussite a plus de 26 h, ou quand la métrique n'existe pas (jamais écrite ou plus
+  collectée).
+
+## Planification (timer systemd)
+
+`deploy/systemd/` : `ntauth-backup.service` (sauvegarde puis purge, la purge seulement après une
+sauvegarde réussie) et `ntauth-backup.timer` (tous les jours à 02:30 UTC, à 15 min près, rattrapé
+au redémarrage si l'hôte était éteint).
+
+1. Compte `ntauth`, propriétaire de `/srv/ntauth` (le dépôt de déploiement) et membre du groupe
+   `docker`. Créer `/srv/ntauth/backups` et `/var/lib/ntauth/backup-gnupg` (`0700`, à lui), y
+   importer **la clé publique seule** :
+   `sudo -u ntauth GNUPGHOME=/var/lib/ntauth/backup-gnupg gpg --import backup-public.asc`.
+2. `/etc/ntauth/backup.env` depuis `deploy/systemd/backup.env.example` (`0640`, `root:ntauth`,
+   aucun secret) : empreinte de la clé, répertoires, rétention, `BACKUP_METRICS_FILE`.
+3. Node exporter de l'hôte lancé avec
+   `--collector.textfile.directory=/var/lib/node_exporter/textfile_collector`, répertoire inscriptible
+   par `ntauth`, et collecté par le job `node` de `deploy/observability/prometheus.yml`.
+4. Installer et activer :
+
+   ```sh
+   sudo cp deploy/systemd/ntauth-backup.{service,timer} /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now ntauth-backup.timer
+   sudo systemctl start ntauth-backup.service   # première sauvegarde tout de suite
+   systemctl list-timers ntauth-backup.timer
+   journalctl -u ntauth-backup.service
+   ```
+
+   Les chemins supposent `/srv/ntauth` : modifier ensemble `WorkingDirectory`, `ExecStart*` et
+   `ReadWritePaths` si le dépôt est ailleurs. Le service tourne durci (`ProtectSystem=strict`,
+   écriture limitée aux sauvegardes, au trousseau GPG et au répertoire du collecteur).
 
 ## Restauration
 
@@ -42,4 +74,5 @@ Basculer sur la copie restaurée (incident réel) :
    temps de l'analyse.
 
 Tester une restauration au moins une fois par trimestre et consigner la durée dans
-`docs/operations/evidence/`.
+`docs/operations/evidence/`. Premier exercice : [`2026-12-25-restore-drill.md`](evidence/2026-12-25-restore-drill.md)
+(perte du volume de données, RTO mesuré de 12 à 23 s en local pour 144 Mo).

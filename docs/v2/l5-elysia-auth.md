@@ -11,7 +11,7 @@ SEC-19) left room, and what the integration phase still has to do.
 | Fake NTAuth issuing tokens in the Better Auth 1.7.32 format                      | `packages/elysia-auth/tests/support/fake-ntauth.ts`          |
 | Unit tests: every refusal, `503` on timeout, bounded LRU, SEC-02, SEC-14, SEC-19 | `packages/elysia-auth/tests/unit`                            |
 | Contract parity (types and runtime, without importing contracts from `src`)      | `tests/unit/contracts-parity.test.ts`                        |
-| Publication manifest and tarball (`bun run release:pack`)                        | `packages/elysia-auth/scripts`                               |
+| Publication manifest and tarball (`bun run release:pack`)                        | `tooling/release` (shared)                                   |
 | Test resource server (`GET /reports/:id`)                                        | `tooling/e2e/resource-server`                                |
 | API integration test (SEC-02, SEC-19 against the real flow)                      | `apps/api/tests/integration/elysia-auth.integration.test.ts` |
 | Integration guide                                                                | `docs/integrations/elysia-auth.md`                           |
@@ -57,11 +57,13 @@ SEC-19) left room, and what the integration phase still has to do.
 
 ## Publication
 
-`bun run release:pack` (in `packages/elysia-auth`) builds `dist`, stages
-`.release/package` with `dist`, `README.md`, `LICENSE` and a manifest whose dependencies are exact
-versions (`catalog:` and `workspace:*` resolved), then packs one tarball. Without `--dry-run` it
-refuses the `0.0.0` placeholder, for the package and for `@neotamia/permissions`. License:
-`GPL-3.0-only`, confirmed by the owner; the GPL text ships as `packages/elysia-auth/LICENSE`.
+`bun run release:pack` (in `packages/elysia-auth` or `packages/permissions`, script shared in
+`tooling/release/pack.ts` since NTAUTH-131) builds `dist`, stages `.release/package` with `dist`,
+`README.md`, `LICENSE` and a manifest whose dependencies are exact versions (`catalog:` and
+`workspace:*` resolved), then packs one tarball. Without `--dry-run` it refuses the `0.0.0`
+placeholder, for the package and for `@neotamia/permissions`. License: `GPL-3.0-only`, confirmed by
+the owner; the GPL text ships as `LICENSE` in both packages. Publication: `.github/workflows/npm-release.yaml`
+and `tooling/release/publish.ts`, described in `docs/operations/releases.md`.
 
 ## Integration phase (6.4)
 
@@ -70,10 +72,10 @@ refuses the `0.0.0` placeholder, for the package and for `@neotamia/permissions`
   `issueRealNtscoutAccess` is wired to L4's PKCE flow helper (seed NTScout client and resource,
   membership, grant, a policy allowing `ntscout:report:read`, then the flow) and to an IAM call that
   removes the policy (L3). The assertions are already written.
-- **Release workflow.** `.github/workflows/npm-release.yaml` (integrator): publish the tarball of
-  `bun run release:pack` to npm and GitHub Packages and compare hashes (NTAUTH-101).
-- **`@neotamia/permissions` must be published first**, with its own release manifest (its `exports`
-  still point at `src`); this lot pins it to an exact version.
+- **Release workflow.** Done (NTAUTH-131): `.github/workflows/npm-release.yaml` publishes the tarball
+  of `bun run release:pack` to npm and GitHub Packages and compares integrities (NTAUTH-101).
+- **`@neotamia/permissions` is published first**, with its own release manifest (dist exports);
+  this lot pins it to an exact version.
 - **E2E.** To use the resource server in Playwright, add a web server running
   `bun tooling/e2e/resource-server/server.ts` with `NTAUTH_BASE_URL` set to the web origin.
 - **Workspace note.** `tooling/` is not a workspace, so the resource server and the API test import

@@ -4,5 +4,7 @@
 - [Rotation des secrets et des clés](secret-rotation.md) (SEC-15, P9).
 - [Sauvegardes et restauration](backups.md).
 - [Alertes et premiers gestes](alerts.md).
-- [Preuves](evidence/) : tests de charge (SEC-16) et de panne (SEC-28) datés.
+- [Publication](releases.md) : images signées (cosign keyless, SBOM attesté) et packages npm (TM-12).
+- [Preuves](evidence/) : tests de charge (SEC-16), de panne (SEC-28) et exercices de restauration
+  (TM-15) datés.
 - [Threat model](../security/threat-model.md).

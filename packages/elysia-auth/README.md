@@ -72,12 +72,29 @@ never a validation error that would describe the route's schema.
 | `effectivePoliciesUrl`  | `${baseUrl}/api/v1/iam/effective-policies` |                                                                    |
 | `audience`              | required                                   | Must be one of the token's `aud` values (a list in NTAuth tokens). |
 | `service`               | required                                   | IAM service key; must equal the `service` claim.                   |
-| `environment`           | none                                       | `service.environment` condition variable.                          |
+| `environment`           | none; required in production               | `service.environment` condition variable. See below.               |
 | `requiredScopes`        | `[]`                                       | Set `["ntscout:access"]` for NTScout.                              |
 | `policyCacheTtlMs`      | `5000`                                     | 0 to 30 000. Bounds how long a revoked permission stays usable.    |
 | `clockToleranceSeconds` | `5`                                        | 0 to 60, for `exp`, `nbf` and `iat`.                               |
 | `timeoutMs`             | `2000`                                     | Each call to NTAuth (JWKS, effective policies).                    |
 | `jwks`, `fetch`         | none                                       | Tests: static key set and injected fetch.                          |
+
+### `environment`
+
+`environment` is the value policies see as `service.environment` (`"production"`, `"staging"`...).
+NTAuth evaluates conditions fail-closed: when the option is absent, every condition on
+`service.environment` is undecidable, so a `Deny` conditioned on it **always** applies and an `Allow`
+conditioned on it never does. A service without the option would refuse those accesses silently.
+
+- When `NODE_ENV` is `production`, the plugin refuses to start without `environment`
+  (`NTAuthConfigurationError`). It cannot check the service's policies first: they are per user and
+  only reach it with a request's token.
+- Elsewhere the option stays optional, and the first time effective policies use
+  `service.environment` without it the verifier logs one `console.warn` naming the statements
+  (`sid`, or `#<position>` without one).
+
+Set it from the deployment, e.g. `environment: process.env.NTSCOUT_ENVIRONMENT`, even if no policy
+uses it yet.
 
 Every NTAuth URL must use HTTPS (HTTP is accepted on loopback hosts only), since the
 effective-policies call forwards the caller's bearer token. Invalid options throw
