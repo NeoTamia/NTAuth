@@ -388,6 +388,33 @@ describe("P7 authorization code + PKCE", () => {
     expect(response.headers.get("location")).toBeNull();
   });
 
+  test("SEC-06 the code exchange is audited with the server request ID, never the client one", async () => {
+    const flow = await runAuthorization(browser(runtime), fixture.alice, { select: fixture.acme.id });
+    const client = backend(runtime);
+    const clientId = crypto.randomUUID();
+    const response = await client.request("/api/auth/oauth2/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "x-request-id": clientId },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: flow.code,
+        redirect_uri: REDIRECT_URI,
+        client_id: "ntscout",
+        code_verifier: flow.prepared.verifier,
+        resource: NTSCOUT_AUDIENCE,
+      }).toString(),
+    });
+    expect(response.status).toBe(200);
+    const serverId = response.headers.get("x-request-id");
+    expect(serverId).not.toBe(clientId);
+    const [event] = await runtime.connection.db
+      .select()
+      .from(schema.auditEvents)
+      .where(eq(schema.auditEvents.action, "oauth.token.issued"));
+    expect(event?.requestId).toBe(serverId ?? "");
+    expect(event?.organizationId).toBe(fixture.acme.id);
+  });
+
   test("P7 audit trail carries the protocol events with server request IDs and no secret (SEC-27, SEC-31)", async () => {
     capturedLogs.length = 0;
     const { tokens, client } = await tokensFor(fixture.acme.id);

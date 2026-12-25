@@ -332,3 +332,45 @@ export async function setUserStatus(runtime: Runtime, userId: string, status: "a
 }
 
 export { browser, signIn };
+
+/** A second public client, written like the seed (same service), optionally without resource link. */
+export async function insertPublicClient(
+  runtime: Runtime,
+  input: { clientId: string; scopes?: string[]; linkResource?: boolean; disabled?: boolean }
+): Promise<void> {
+  const db = runtime.connection.db;
+  const now = new Date();
+  await db.insert(schema.oauthClient).values({
+    id: crypto.randomUUID(),
+    clientId: input.clientId,
+    disabled: input.disabled ?? false,
+    skipConsent: false,
+    enableEndSession: true,
+    scopes: input.scopes ?? NTSCOUT_SCOPES.split(" "),
+    clientCredentialsScopes: [],
+    name: input.clientId,
+    redirectUris: [REDIRECT_URI],
+    postLogoutRedirectUris: [POST_LOGOUT_URI],
+    tokenEndpointAuthMethod: "none",
+    applicationType: "web",
+    grantTypes: ["authorization_code", "refresh_token"],
+    responseTypes: ["code"],
+    requirePKCE: true,
+    dpopBoundAccessTokens: false,
+    referenceId: "ntscout",
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (input.linkResource !== false) {
+    await db
+      .insert(schema.oauthClientResource)
+      .values({ id: crypto.randomUUID(), clientId: input.clientId, resourceId: NTSCOUT_AUDIENCE });
+  }
+}
+
+/** Browser at the sign-in page of a fresh authorization: returns the signed query it received. */
+export async function signInPage(client: TestHttpClient, options: AuthorizationRequestOptions = {}) {
+  const prepared = await authorizationUrl(options);
+  const response = await client.get(prepared.url);
+  return { prepared, response, location: nextLocation(response) };
+}
