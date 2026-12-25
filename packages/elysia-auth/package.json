@@ -18,11 +18,16 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true
+  },
   "publishConfig": {
     "access": "public",
     "provenance": true
   },
   "scripts": {
+    "release:pack": "bun scripts/pack.ts",
     "build": "bun build src/index.ts --outdir dist --target bun --format esm --dts --external elysia --external jose --external @neotamia/permissions",
     "test:coverage": "bun test --coverage tests/unit",
     "test:unit": "bun test tests/unit",
