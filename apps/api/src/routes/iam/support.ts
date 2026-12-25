@@ -7,8 +7,10 @@ import {
   recordAudit,
   withTransaction,
   type AuditAction,
+  type Executor,
   type Transaction,
 } from "@neotamia/ntauth-database";
+import { sql } from "drizzle-orm";
 import type { IamActor, IamInvalidationScope } from "@neotamia/ntauth-database/repositories/iam";
 import type { OrganizationAccess, SessionActor } from "../../http/guards";
 import { requestIdOf } from "../../http/request-context";
@@ -92,6 +94,38 @@ export async function mutate<T>(
   return result;
 }
 
+/**
+ * A mutation of one organization's IAM by its own administrators (V2-07): the organization must
+ * still be active when the transaction runs. `FOR SHARE` makes a suspension in flight wait for this
+ * transaction, or this transaction see the committed suspension. Elevated platform administrators
+ * may change a suspended organization (spec 5.4).
+ */
+export async function mutateInOrganization<T>(
+  deps: RouteDependencies,
+  access: OrganizationAccess,
+  work: (tx: Transaction) => Promise<T>,
+  invalidations?: (result: T) => readonly IamInvalidationScope[] | Promise<readonly IamInvalidationScope[]>
+): Promise<T> {
+  return mutate(
+    deps,
+    async tx => {
+      if (access.via === "membership") await assertOrganizationActive(tx, access.organizationId, "share");
+      return work(tx);
+    },
+    invalidations
+  );
+}
+
+async function assertOrganizationActive(db: Executor, organizationId: string, lock?: "share"): Promise<void> {
+  const rows = await db.execute<{ status: string }>(
+    lock
+      ? sql`select status from organizations where id = ${organizationId} for share`
+      : sql`select status from organizations where id = ${organizationId}`
+  );
+  // A suspended organization is read-only for its own administrators (spec 5.4, docs/v2/l2.md).
+  if (rows[0]?.status !== "active") throw new DomainError("FORBIDDEN", { detail: "The organization is suspended" });
+}
+
 /** Looks a resource up for its organization; unknown resources answer 404 before any role check. */
 export async function scopeOrNotFound<T>(lookup: Promise<T | null>): Promise<T> {
   const scope = await lookup;
@@ -99,14 +133,20 @@ export async function scopeOrNotFound<T>(lookup: Promise<T | null>): Promise<T> 
   return scope;
 }
 
-/** `Org:admin` (owner, admin or elevated platform administrator), refusals audited on `target`. */
+/**
+ * `Org:admin` for a mutation (owner, admin or elevated platform administrator), refusals audited on
+ * `target`. The organization's own administrators are refused while it is suspended (V2-07); pair
+ * with `mutateInOrganization`, which checks it again inside the transaction.
+ */
 export function requireOrgAdmin(
   deps: RouteDependencies,
   request: Request,
   organizationId: string,
   target: Omit<DeniedTarget, "organizationId">
 ): Promise<OrganizationAccess> {
-  return authorizeAudited(deps, request, { ...target, organizationId }, () =>
-    deps.guards.requireOrgRole(request, organizationId, "admin")
-  );
+  return authorizeAudited(deps, request, { ...target, organizationId }, async () => {
+    const access = await deps.guards.requireOrgRole(request, organizationId, "admin");
+    if (access.via === "membership") await assertOrganizationActive(deps.db, organizationId);
+    return access;
+  });
 }

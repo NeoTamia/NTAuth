@@ -35,7 +35,7 @@ import { sql } from "drizzle-orm";
 import { Elysia } from "elysia";
 import { routeAccess } from "../../http/guards";
 import type { RouteDependencies } from "../dependencies";
-import { actorOf, mutate, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
+import { actorOf, mutateInOrganization, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
 
 type PolicyAction = "iam.policy.updated" | "iam.policy.version_created" | "iam.policy.rolled_back";
 
@@ -122,7 +122,9 @@ export function policyRoutes(deps: RouteDependencies) {
           service: body.service,
         });
         // A new policy has no attachment yet: no effective policy changes.
-        const policy = await mutate(deps, tx => createPolicy(tx, actorOf(request, access), params.orgId, body));
+        const policy = await mutateInOrganization(deps, access, tx =>
+          createPolicy(tx, actorOf(request, access), params.orgId, body)
+        );
         set.status = 201;
         return policy;
       }
@@ -145,8 +147,9 @@ export function policyRoutes(deps: RouteDependencies) {
       },
       async ({ request, params, body }) => {
         const { access } = await policyAdmin(request, params.policyId, "iam.policy.updated");
-        return mutate(
+        return mutateInOrganization(
           deps,
+          access,
           tx => updatePolicy(tx, actorOf(request, access), params.policyId, body),
           policyInvalidation
         );
@@ -187,8 +190,9 @@ export function policyRoutes(deps: RouteDependencies) {
       },
       async ({ request, params, body, set }) => {
         const { access } = await policyAdmin(request, params.policyId, "iam.policy.version_created");
-        const policy = await mutate(
+        const policy = await mutateInOrganization(
           deps,
+          access,
           tx => createPolicyVersion(tx, actorOf(request, access), params.policyId, body),
           policyInvalidation
         );
@@ -206,8 +210,9 @@ export function policyRoutes(deps: RouteDependencies) {
       },
       async ({ request, params, body, set }) => {
         const { access } = await policyAdmin(request, params.policyId, "iam.policy.rolled_back");
-        const policy = await mutate(
+        const policy = await mutateInOrganization(
           deps,
+          access,
           tx => rollbackPolicy(tx, actorOf(request, access), params.policyId, body),
           policyInvalidation
         );

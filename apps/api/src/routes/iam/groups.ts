@@ -25,7 +25,7 @@ import {
 import { Elysia } from "elysia";
 import { routeAccess } from "../../http/guards";
 import type { RouteDependencies } from "../dependencies";
-import { actorOf, mutate, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
+import { actorOf, mutateInOrganization, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
 
 export function groupRoutes(deps: RouteDependencies) {
   const { guards, db } = deps;
@@ -67,7 +67,9 @@ export function groupRoutes(deps: RouteDependencies) {
           action: "iam.group.created",
           resourceType: "iam_group",
         });
-        const group = await mutate(deps, tx => createGroup(tx, actorOf(request, access), params.orgId, body));
+        const group = await mutateInOrganization(deps, access, tx =>
+          createGroup(tx, actorOf(request, access), params.orgId, body)
+        );
         set.status = 201;
         return group;
       }
@@ -83,7 +85,9 @@ export function groupRoutes(deps: RouteDependencies) {
       async ({ request, params, body }) => {
         const access = await groupAdmin(request, params.groupId, "iam.group.updated");
         // A name is not part of any effective policy: nothing to invalidate.
-        return mutate(deps, tx => renameGroup(tx, actorOf(request, access), params.groupId, body));
+        return mutateInOrganization(deps, access, tx =>
+          renameGroup(tx, actorOf(request, access), params.groupId, body)
+        );
       }
     )
     .delete(
@@ -91,8 +95,9 @@ export function groupRoutes(deps: RouteDependencies) {
       { params: GroupParamsSchema, response: problems, detail: routeAccess("Org:admin") },
       async ({ request, params, set }) => {
         const access = await groupAdmin(request, params.groupId, "iam.group.deleted");
-        await mutate(
+        await mutateInOrganization(
           deps,
+          access,
           tx => deleteGroup(tx, actorOf(request, access), params.groupId),
           ({ organizationId }) => [{ kind: "group", organizationId, groupId: params.groupId }]
         );
@@ -124,8 +129,9 @@ export function groupRoutes(deps: RouteDependencies) {
       },
       async ({ request, params }) => {
         const access = await groupAdmin(request, params.groupId, "iam.group.member_added");
-        const result = await mutate(
+        const result = await mutateInOrganization(
           deps,
+          access,
           tx => addGroupMember(tx, actorOf(request, access), params.groupId, params.userId),
           ({ organizationId }) => [{ kind: "member", organizationId, userId: params.userId }]
         );
@@ -137,8 +143,9 @@ export function groupRoutes(deps: RouteDependencies) {
       { params: GroupMemberParamsSchema, response: problems, detail: routeAccess("Org:admin") },
       async ({ request, params, set }) => {
         const access = await groupAdmin(request, params.groupId, "iam.group.member_removed");
-        await mutate(
+        await mutateInOrganization(
           deps,
+          access,
           tx => removeGroupMember(tx, actorOf(request, access), params.groupId, params.userId),
           ({ organizationId }) => [{ kind: "member", organizationId, userId: params.userId }]
         );

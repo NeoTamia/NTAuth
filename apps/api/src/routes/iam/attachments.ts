@@ -18,7 +18,7 @@ import {
 import { Elysia } from "elysia";
 import { routeAccess } from "../../http/guards";
 import type { RouteDependencies } from "../dependencies";
-import { actorOf, mutate, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
+import { actorOf, mutateInOrganization, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
 
 export function attachmentRoutes(deps: RouteDependencies) {
   const { guards, db } = deps;
@@ -54,8 +54,9 @@ export function attachmentRoutes(deps: RouteDependencies) {
           resourceType: "iam_attachment",
           service: scope.service,
         });
-        const attachment = await mutate(
+        const attachment = await mutateInOrganization(
           deps,
+          access,
           tx => createAttachment(tx, actorOf(request, access), params.policyId, body.principal),
           () => [
             { kind: "policy", organizationId: scope.organizationId, service: scope.service, policyId: params.policyId },
@@ -77,8 +78,9 @@ export function attachmentRoutes(deps: RouteDependencies) {
           resourceId: params.attachmentId,
           service: scope.service,
         });
-        await mutate(
+        await mutateInOrganization(
           deps,
+          access,
           tx => detachAttachment(tx, actorOf(request, access), params.attachmentId),
           () => [
             { kind: "policy", organizationId: scope.organizationId, service: scope.service, policyId: scope.policyId },

@@ -19,7 +19,7 @@ import {
 import { Elysia } from "elysia";
 import { routeAccess } from "../../http/guards";
 import type { RouteDependencies } from "../dependencies";
-import { actorOf, mutate, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
+import { actorOf, mutateInOrganization, problems, requireOrgAdmin, scopeOrNotFound } from "./support";
 
 export function grantRoutes(deps: RouteDependencies) {
   const { guards, db } = deps;
@@ -51,8 +51,9 @@ export function grantRoutes(deps: RouteDependencies) {
           resourceType: "service_grant",
           service: body.service,
         });
-        const grant = await mutate(
+        const grant = await mutateInOrganization(
           deps,
+          access,
           tx => createServiceGrant(tx, actorOf(request, access), params.orgId, body),
           created => [{ kind: "member", organizationId: created.organizationId, userId: created.user.userId }]
         );
@@ -77,8 +78,9 @@ export function grantRoutes(deps: RouteDependencies) {
           resourceId: params.grantId,
           service: scope.service,
         });
-        return mutate(
+        return mutateInOrganization(
           deps,
+          access,
           tx => updateServiceGrantStatus(tx, actorOf(request, access), params.grantId, body.status),
           grant => [{ kind: "member", organizationId: grant.organizationId, userId: grant.user.userId }]
         );
@@ -96,8 +98,9 @@ export function grantRoutes(deps: RouteDependencies) {
           resourceId: params.grantId,
           service: scope.service,
         });
-        await mutate(
+        await mutateInOrganization(
           deps,
+          access,
           tx => revokeServiceGrant(tx, actorOf(request, access), params.grantId),
           ({ grant }) => [{ kind: "member", organizationId: grant.organizationId, userId: grant.user.userId }]
         );
