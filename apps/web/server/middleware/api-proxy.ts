@@ -6,5 +6,10 @@ export default defineEventHandler(event => {
   const target = new URL(path, useRuntimeConfig(event).apiBaseUrl);
   // The API trusts X-Forwarded-For only from TRUSTED_PROXY_CIDRS (SEC-32).
   const ip = getRequestIP(event, { xForwardedFor: false });
-  return proxyRequest(event, target.href, { headers: ip ? { "x-forwarded-for": ip } : {} });
+  return proxyRequest(event, target.href, {
+    headers: ip ? { "x-forwarded-for": ip } : {},
+    // OAuth answers with redirects (authorize, consent, end-session): the browser must follow them
+    // itself, to NTAuth pages or to the client, never this server on its behalf.
+    fetchOptions: { redirect: "manual" },
+  });
 });
