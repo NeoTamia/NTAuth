@@ -72,6 +72,10 @@ export const E2E_SCENARIOS = {
   back: ["acme"],
   /** Loses the grant while signed in to NTScout (P7 step 10). */
   revoke: ["acme"],
+  /** Signs out of NTAuth with an offline_access grant: NTScout keeps access. */
+  offline: ["acme"],
+  /** Signs out of NTAuth without offline_access: NTScout loses access. */
+  online: ["acme"],
 } as const satisfies Record<string, readonly (keyof typeof E2E_ORGANIZATIONS)[]>;
 
 const READ_REPORTS = {

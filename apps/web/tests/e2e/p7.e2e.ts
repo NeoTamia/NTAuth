@@ -12,6 +12,7 @@ import {
   rpProbe,
   rpSession,
   signInHere,
+  signOutHere,
   totp,
   userOf,
   watchCsp,
@@ -205,6 +206,55 @@ test.describe("P7 NTScout journey", () => {
     await expect(page.getByTestId("rp-status-code")).toHaveText("403");
     await page.getByRole("button", { name: "Rafraîchir" }).click();
     await expect(page.getByTestId("rp-error")).toHaveText("invalid_grant");
+  });
+});
+
+test.describe("P7 refresh after signing out of NTAuth (standard OIDC offline_access)", () => {
+  test("P7 SEC-24 with offline_access, NTScout keeps access and refreshes once the NTAuth session ended", async ({
+    page,
+  }, testInfo) => {
+    await startAtRp(page);
+    await signInHere(page, userOf("offline", testInfo));
+    await page.getByRole("button", { name: "Autoriser" }).click();
+    await expectDecision(page, "Allow");
+    expect((await rpSession(page)).hasRefreshToken).toBe(true);
+
+    await signOutHere(page);
+    // The access token lives with its offline family, not with the NTAuth session.
+    await page.goto(`${RP_ORIGIN}/app`);
+    await expect(page.getByTestId("rp-decision")).toHaveText("Allow");
+    await page.getByRole("button", { name: "Rafraîchir" }).click();
+    await expectDecision(page, "Allow");
+    const session = await rpSession(page);
+    expect(session.exchanges.at(-1)).toEqual({ grant: "refresh_token", status: 200 });
+    expect(session.claims?.sid).toBeUndefined();
+    expect(session.claims?.organization_id).toBe(ORGANIZATIONS.acme);
+    // Rotation goes on without a session.
+    await page.getByRole("button", { name: "Rafraîchir" }).click();
+    await expectDecision(page, "Allow");
+    // The NTAuth session itself is gone.
+    await open(page, "/account");
+    await expect(page).toHaveURL(/\/sign-in/);
+  });
+
+  test("P7 SEC-24 without offline_access, NTScout has no refresh token and loses access at NTAuth sign-out", async ({
+    page,
+  }, testInfo) => {
+    await startAtRp(page, "?offline=0");
+    await signInHere(page, userOf("online", testInfo));
+    await page.getByRole("button", { name: "Autoriser" }).click();
+    await expectDecision(page, "Allow");
+    const session = await rpSession(page);
+    expect(session.hasRefreshToken).toBe(false);
+    expect(String(session.claims?.scope).split(" ")).not.toContain("offline_access");
+
+    await signOutHere(page);
+    await page.goto(`${RP_ORIGIN}/app`);
+    // The local policy cache of elysia-auth lives 5 s; a reload interval on top.
+    expect(await decisionWithin(page, "Deny", 8_000)).toBeLessThan(6_500);
+    await expect(page.getByTestId("rp-status-code")).toHaveText("401");
+    await page.getByRole("button", { name: "Rafraîchir" }).click();
+    await expect(page.getByTestId("rp-error")).toHaveText("no_refresh_token");
   });
 });
 

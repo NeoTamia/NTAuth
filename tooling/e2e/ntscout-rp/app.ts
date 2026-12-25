@@ -3,6 +3,8 @@
 // callback, exchanges the code, verifies the ID token, calls the test resource server with the
 // access token, refreshes and logs out (RP-initiated logout). Tokens never reach the browser.
 //
+// `/login?offline=0` asks for the grant without `offline_access`: no refresh token is issued.
+//
 // `/__rp/*` routes are test probes: they report what the RP saw (never a token) and replay a code
 // or a rotated refresh token for the negative scenarios of SEC-08 and SEC-21.
 //
@@ -153,6 +155,14 @@ export function createRelyingParty(options: RelyingPartyOptions) {
     }
 
     if (request.method === "GET" && url.pathname === "/login") {
+      // `?offline=0` asks for the same grant without offline_access (no refresh token).
+      const requested =
+        url.searchParams.get("offline") === "0"
+          ? scope
+              .split(" ")
+              .filter(item => item !== "offline_access")
+              .join(" ")
+          : scope;
       const pending: PendingAuthorization = { state: randomToken(), nonce: randomToken(), verifier: randomToken(48) };
       session.pending.set(pending.state, pending);
       const authorize = new URL(`${options.issuer}/oauth2/authorize`);
@@ -160,7 +170,7 @@ export function createRelyingParty(options: RelyingPartyOptions) {
         response_type: "code",
         client_id: options.clientId,
         redirect_uri: redirectUri,
-        scope,
+        scope: requested,
         resource,
         code_challenge: await s256(pending.verifier),
         code_challenge_method: "S256",
@@ -233,7 +243,10 @@ export function createRelyingParty(options: RelyingPartyOptions) {
     }
 
     if (request.method === "POST" && url.pathname === "/refresh") {
-      if (!session.tokens?.refreshToken) return redirect("/", withCookie);
+      if (!session.tokens) return redirect("/", withCookie);
+      if (!session.tokens.refreshToken) {
+        return page("Session NTScout expirée", `<p data-testid="rp-error">no_refresh_token</p>`, 400);
+      }
       const refreshed = await tokenRequest(session, "refresh_token", {
         grant_type: "refresh_token",
         refresh_token: session.tokens.refreshToken,
@@ -274,6 +287,7 @@ export function createRelyingParty(options: RelyingPartyOptions) {
     if (request.method === "GET" && url.pathname === "/__rp/session") {
       return Response.json({
         signedIn: session.tokens !== undefined,
+        hasRefreshToken: session.tokens?.refreshToken !== undefined,
         claims: session.tokens ? decodeJwt(session.tokens.accessToken) : null,
         idClaims: session.tokens?.idToken ? decodeJwt(session.tokens.idToken) : null,
         exchanges: session.exchanges,

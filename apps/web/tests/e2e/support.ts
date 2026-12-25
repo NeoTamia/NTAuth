@@ -12,7 +12,7 @@ export const ORGANIZATIONS = {
   beta: "0b6f3c2e-6a51-4d0e-9a54-000000000b02",
 } as const;
 
-export type Scenario = "p7" | "solo" | "none" | "refuse" | "back" | "revoke";
+export type Scenario = "p7" | "solo" | "none" | "refuse" | "back" | "revoke" | "offline" | "online";
 
 /** The seeded user of this scenario for the running project: no test reuses another's consent or grants. */
 export function userOf(scenario: Scenario | "admin", testInfo: TestInfo): string {
@@ -32,9 +32,25 @@ export async function signInHere(page: Page, email: string): Promise<void> {
   await page.getByRole("button", { name: "Se connecter" }).click();
 }
 
+/** Signs out of NTAuth itself (account menu), not of the RP. */
+export async function signOutHere(page: Page): Promise<void> {
+  await open(page, "/account");
+  await expect(page.getByTestId("account-name")).toBeVisible();
+  // Sign-out sits in the account menu once GET /api/v1/me answers (lot L1), in the header before.
+  const menu = page.getByTestId("account-menu");
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Se déconnecter" }).click();
+  } else {
+    await page.getByRole("button", { name: "Se déconnecter" }).click();
+  }
+  await expect(page).toHaveURL(/\/signed-out$/);
+}
+
 /** What the RP saw (never a token). */
 export async function rpSession(page: Page): Promise<{
   signedIn: boolean;
+  hasRefreshToken: boolean;
   claims: Record<string, unknown> | null;
   idClaims: Record<string, unknown> | null;
   exchanges: { grant: string; status: number; error?: string }[];
