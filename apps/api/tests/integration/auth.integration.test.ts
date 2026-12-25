@@ -1,6 +1,6 @@
 // oxlint-disable eslint/no-await-in-loop -- requests run one after another on purpose: ordering is what these tests check.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { DomainError, schema } from "@neotamia/ntauth-database";
+import { createDatabase, DomainError, schema } from "@neotamia/ntauth-database";
 import {
   grantTestPlatformAdmin,
   insertTestMembership,
@@ -201,6 +201,36 @@ describe("guards", () => {
     expect(await codeOf(guards.requireSession(requestWith(client)))).toBe("ok");
     await runtime.connection.db.update(schema.user).set({ status: "suspended" }).where(eq(schema.user.id, alice.id));
     expect(await codeOf(guards.requireSession(requestWith(client)))).toBe("AUTHENTICATION_REQUIRED");
+  });
+
+  test("SEC-28 an unreachable database answers 503 NOT_READY, not a sign-in prompt, and grants nothing", async () => {
+    const alice = await createUserWithPassword(runtime);
+    const client = await signIn(runtime, alice);
+    // Nothing listens on port 1: every query fails at once with ECONNREFUSED, as with PostgreSQL stopped.
+    const unreachable = createDatabase(`postgres://ntauth:ntauth@127.0.0.1:1/ntauth_test`, { max: 1 });
+    try {
+      const deadAuth = createAuth({
+        db: unreachable.db,
+        authBaseUrl: TEST_ISSUER,
+        secrets: (await testApiEnv()).betterAuthSecrets,
+        trustedOrigins: [TEST_ORIGIN],
+        production: false,
+      });
+      // Better Auth cannot read the session, then the guard cannot re-read the user.
+      for (const guards of [
+        createGuards({ auth: deadAuth, db: unreachable.db, clock }),
+        createGuards({ auth: runtime.auth, db: unreachable.db, clock }),
+      ]) {
+        expect(await codeOf(guards.requireSession(requestWith(client)))).toBe("NOT_READY");
+        expect(await codeOf(guards.requirePlatformAdmin(requestWith(client)))).toBe("NOT_READY");
+        // Without a session cookie there is nothing to read: still a sign-in prompt.
+        expect(await codeOf(guards.requireSession(new Request(`${TEST_ORIGIN}/api/v1/probe`)))).toBe(
+          "AUTHENTICATION_REQUIRED"
+        );
+      }
+    } finally {
+      await unreachable.client.end({ timeout: 1 });
+    }
   });
 });
 
