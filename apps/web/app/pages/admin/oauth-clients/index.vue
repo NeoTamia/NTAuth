@@ -22,10 +22,10 @@
 
   watch(createOpen, value => value && (formKey.value += 1));
 
-  async function created(client: CreatedOAuthClient) {
+  async function created({ client, clientSecret }: CreatedOAuthClient) {
     createOpen.value = false;
     await list.refresh();
-    if (client.clientSecret) secret.value = { clientId: client.clientId, value: client.clientSecret };
+    if (clientSecret) secret.value = { clientId: client.clientId, value: clientSecret };
     else toast.show(`Client ${client.name} créé.`);
   }
 

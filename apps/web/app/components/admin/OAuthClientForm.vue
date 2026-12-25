@@ -98,8 +98,11 @@
         skipConsent: skipConsent.value,
         ...(uri.value.trim() ? { uri: uri.value.trim() } : {}),
       };
-      const saved = props.client
-        ? await call(() => v1["oauth-clients"]({ clientId: props.client?.clientId as string }).patch(common))
+      const saved: CreatedOAuthClient = props.client
+        ? {
+            client: await call(() => v1["oauth-clients"]({ clientId: props.client?.clientId as string }).patch(common)),
+            clientSecret: null,
+          }
         : await call(() =>
             v1["oauth-clients"].post({
               ...common,

@@ -6,7 +6,7 @@
   import { asApiError } from "~/lib/api-error";
   import { ROLE_LABELS } from "~/lib/labels";
   import { GENERIC_ERROR_MESSAGE, problemMessage } from "~/lib/messages";
-  import { leaveTo, oauthQueryExpired, signedOAuthQuery, useRawQuery } from "~/lib/oauth";
+  import { isSignedQueryRefusal, leaveTo, oauthQueryExpired, signedOAuthQuery, useRawQuery } from "~/lib/oauth";
   import { cn } from "~/lib/utils";
 
   definePageMeta({ layout: "public" });
@@ -28,8 +28,7 @@
   const notice = ref("");
 
   function isExpiry(failure: unknown): boolean {
-    const apiError = asApiError(failure);
-    return apiError.status === 400 && apiError.code !== "ORGANIZATION_CONTEXT_INVALID";
+    return isSignedQueryRefusal(asApiError(failure));
   }
 
   async function load() {

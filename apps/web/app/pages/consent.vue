@@ -7,7 +7,7 @@
   import { asApiError } from "~/lib/api-error";
   import { scopeLabel } from "~/lib/labels";
   import { GENERIC_ERROR_MESSAGE } from "~/lib/messages";
-  import { leaveTo, oauthQueryExpired, signedOAuthQuery, useRawQuery } from "~/lib/oauth";
+  import { isSignedQueryRefusal, leaveTo, oauthQueryExpired, signedOAuthQuery, useRawQuery } from "~/lib/oauth";
 
   definePageMeta({ layout: "public" });
   useHead({ title: "Autoriser l'accès" });
@@ -31,7 +31,7 @@
       unavailable.value = true;
       return true;
     }
-    if (apiError.status === 400) {
+    if (isSignedQueryRefusal(apiError)) {
       expired.value = true;
       return true;
     }

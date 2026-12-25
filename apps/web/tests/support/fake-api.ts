@@ -70,6 +70,11 @@ function problem(
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+/** What the real API answers on /api/v1/oauth/* for an altered or expired signed request (lot L4). */
+const OAUTH_QUERY_INVALID = {
+  issues: [{ path: "/oauthQuery", code: "oauth_query", message: "The authorization request is invalid or expired" }],
+};
 const noContent = () => new Response(null, { status: 204 });
 
 function page<T>(items: T[], url: URL): Response {
@@ -438,7 +443,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     const missing = requireSession(context);
     if (missing) return missing;
     const params = verifySignedQuery(String(context.body.oauthQuery ?? ""));
-    if (!params) return problem("PARSE_ERROR", { detail: "signed request invalid or expired" });
+    if (!params) return problem("VALIDATION_ERROR", OAUTH_QUERY_INVALID);
     const client = world.oauthClients.find(entry => entry.clientId === params.get("client_id"));
     if (!client || client.disabled) return problem("NOT_FOUND");
     const organizations = eligibleOrganizations(context.user?.id ?? "", client.clientId);
@@ -463,7 +468,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     if (missing) return missing;
     const oauthQuery = String(context.body.oauthQuery ?? "");
     const params = verifySignedQuery(oauthQuery);
-    if (!params) return problem("PARSE_ERROR");
+    if (!params) return problem("VALIDATION_ERROR", OAUTH_QUERY_INVALID);
     const clientId = params.get("client_id") ?? "";
     const organizationId = String(context.body.organizationId ?? "");
     if (!eligibleOrganizations(context.user?.id ?? "", clientId).some(org => org.id === organizationId)) {
@@ -539,7 +544,10 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     };
     world.oauthClients.push(client);
     return json(
-      body.type === "confidential" ? { ...client, clientSecret: `ntauth_client_${id().replaceAll("-", "")}` } : client,
+      {
+        client,
+        clientSecret: body.type === "confidential" ? `ntauth_client_${id().replaceAll("-", "")}` : null,
+      },
       201
     );
   });

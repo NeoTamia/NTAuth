@@ -22,6 +22,19 @@ export function oauthQueryExpired(search: string, now: number = Date.now()): boo
   return Number.isFinite(exp) && exp > 0 && exp * 1000 <= now;
 }
 
+/**
+ * The API refused the signed request itself (altered, expired, or signed with a retired secret):
+ * `422 VALIDATION_ERROR` on `/oauthQuery` from /api/v1/oauth/* (lot L4), or a Better Auth `400`.
+ */
+export function isSignedQueryRefusal(error: {
+  status: number;
+  code: string;
+  issues: readonly { path: string }[];
+}): boolean {
+  if (error.code === "VALIDATION_ERROR") return error.issues.some(issue => issue.path === "/oauthQuery");
+  return error.status === 400 && error.code !== "ORGANIZATION_CONTEXT_INVALID";
+}
+
 export function oauthClientId(search: string): string | undefined {
   return new URLSearchParams(search).get("client_id") ?? undefined;
 }

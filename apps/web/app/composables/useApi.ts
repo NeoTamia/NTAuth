@@ -2,8 +2,7 @@
 // packages/api-client plus `call`, which applies the global error behaviours.
 import { createApiClient } from "@neotamia/ntauth-api-client";
 import { ApiError, toApiError } from "~/lib/api-error";
-import type { ApiResult, ContractApi, ContractV1 } from "~/lib/api/contract";
-import { repairPolicyDocuments } from "~/lib/api/repair";
+import type { ApiResult } from "~/lib/api/contract";
 
 export function apiBaseUrl(): string {
   const config = useRuntimeConfig();
@@ -15,8 +14,8 @@ export function useApi() {
   const stepUp = useStepUp();
   const headers = import.meta.server ? useRequestHeaders(["cookie"]) : {};
   const api = createApiClient(apiBaseUrl(), { headers });
-  // Contract view of the same Eden client until the lot routes are part of `App` (see lib/api/contract.ts).
-  const v1: ContractV1 = (api as unknown as ContractApi).api.v1;
+  // The real Eden types of the API's `App`: a route that drifts from a page is a type error.
+  const v1 = api.api.v1;
 
   /**
    * Runs one API call. 401 sends to the sign-in page, 428 to MFA enrollment, 403 MFA_CHALLENGE_REQUIRED
@@ -29,7 +28,7 @@ export function useApi() {
     } catch {
       throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
     }
-    if (!result.error) return repairPolicyDocuments(result.data as T);
+    if (!result.error) return result.data as T;
     // Eden reports a fetch that never got a response as status 503 without `response`.
     if (!result.response) throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
     const error = toApiError(result.error.status, result.error.value, result.response?.headers);

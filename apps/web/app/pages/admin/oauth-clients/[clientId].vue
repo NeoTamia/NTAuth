@@ -1,6 +1,7 @@
 <script setup lang="ts">
   // OAuth client record (spec 5.5): fields, secret rotation (confidential only) and disabling.
   import type { OAuthClient } from "@neotamia/ntauth-contracts";
+  import type { CreatedOAuthClient } from "~/lib/api/contract";
   import { formatDateTime } from "~/lib/format";
   import { scopeLabel } from "~/lib/labels";
 
@@ -27,7 +28,7 @@
 
   watch(editOpen, value => value && (formKey.value += 1));
 
-  async function saved(updated: OAuthClient) {
+  async function saved({ client: updated }: CreatedOAuthClient) {
     client.value = updated;
     editOpen.value = false;
     toast.show("Client mis à jour.");
