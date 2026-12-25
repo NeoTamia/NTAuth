@@ -162,6 +162,43 @@ describe("OAuth client administration", () => {
     ).toBe(422);
   });
 
+  test("SEC-34 a client with an http loopback redirect URI (RFC 8252) completes the flow, matched exactly", async () => {
+    const admin = await elevatedAdmin(runtime, fixture.admin);
+    const loopback = "http://127.0.0.1:53682/callback";
+    const created = await admin.post("/api/v1/oauth-clients", {
+      ...NEW_CLIENT,
+      clientId: "ntscout-cli",
+      redirectUris: [loopback, "http://[::1]:53682/callback", "http://localhost:53682/callback"],
+      postLogoutRedirectUris: ["http://127.0.0.1:53682/"],
+    });
+    expect(created.status).toBe(201);
+    for (const uri of ["http://localhost.evil.com/callback", "http://127.0.0.1.nip.io/callback"]) {
+      const refused = await admin.post("/api/v1/oauth-clients", { ...NEW_CLIENT, redirectUris: [uri] });
+      expect({ uri, status: refused.status }).toEqual({ uri, status: 422 });
+    }
+
+    const flow = await runAuthorization(browser(runtime), fixture.alice, {
+      clientId: "ntscout-cli",
+      redirectUri: loopback,
+      select: fixture.acme.id,
+    });
+    expect(`${flow.callback.origin}${flow.callback.pathname}`).toBe(loopback);
+    const tokens = await exchangeCode(backend(runtime), flow, { client_id: "ntscout-cli", redirect_uri: loopback });
+    expect(tokens.status).toBe(200);
+
+    // The loopback exception does not relax the comparison: another port or host is not registered.
+    const client = await signIn(runtime, fixture.alice);
+    for (const redirectUri of [
+      "http://127.0.0.1:53683/callback",
+      "http://127.0.0.1:53682/callback/",
+      "http://localhost:53683/callback",
+    ]) {
+      const { location } = await signInPage(client, { clientId: "ntscout-cli", redirectUri });
+      expect({ redirectUri, origin: location.origin }).toEqual({ redirectUri, origin: TEST_ORIGIN });
+      expect(location.searchParams.get("error")).toBeTruthy();
+    }
+  });
+
   test("SEC-34 a confidential client secret is shown once, stored hashed, rotates, and authenticates", async () => {
     const admin = await elevatedAdmin(runtime, fixture.admin);
     const created = await admin.post<{ clientSecret: string }>("/api/v1/oauth-clients", {

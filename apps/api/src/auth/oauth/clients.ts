@@ -17,6 +17,7 @@ import { oauthProviderApi } from "./provider-api";
 import { generateClientSecret, storeClientSecretHash } from "./better-auth-internals";
 import { OAUTH_GRANT_TYPES } from "./config";
 import type { OAuthRuntime } from "./context";
+import { redirectUriIssues } from "./redirect-uris";
 
 export interface CreateClientInput {
   clientId: string;
@@ -40,28 +41,6 @@ export interface UpdateClientInput {
   uri?: string | undefined;
   icon?: string | undefined;
   disabled?: boolean | undefined;
-}
-
-/**
- * Redirect URIs are compared byte for byte by the provider, so they are stored exactly in their
- * normalized form: absolute https, no fragment, no wildcard, no credentials (SEC-21, SEC-34).
- */
-export function redirectUriIssues(field: string, uris: readonly string[]) {
-  const issues: { path: string; code: string; message: string }[] = [];
-  uris.forEach((value, index) => {
-    const url = URL.parse(value);
-    let message: string | undefined;
-    if (!url) message = "Must be an absolute URL";
-    else if (url.protocol !== "https:") message = "Must use https";
-    else if (value.includes("#")) message = "Must not contain a fragment";
-    else if (value.includes("*")) message = "Must not contain a wildcard";
-    else if (url.username || url.password) message = "Must not contain credentials";
-    else if (url.href !== value) message = "Must be in normalized form";
-    if (message) issues.push({ path: `/${field}/${index}`, code: "redirect_uri", message });
-  });
-  if (new Set(uris).size !== uris.length)
-    issues.push({ path: `/${field}`, code: "uniqueItems", message: "Duplicate URI" });
-  return issues;
 }
 
 function assertValidUris(input: {

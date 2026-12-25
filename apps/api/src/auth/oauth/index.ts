@@ -19,6 +19,7 @@ import { OAuthBinding, registerBinding } from "./context";
 import { TOKEN_ENDPOINT_AUTH_METHODS } from "./discovery";
 import { accessTokenClaims, consentOrganization, shouldSelectOrganization } from "./organization";
 import { createProtocolPlugin } from "./protocol";
+import { isLoopbackHttpUrl } from "./redirect-uris";
 import { adminClientScope } from "./admin-scope";
 import { notifySigningKeysChanged } from "./signing-key-events";
 
@@ -59,6 +60,8 @@ export function createOAuthExtension(): AuthExtension {
     allowDynamicClientRegistration: false,
     allowUnauthenticatedClientRegistration: false,
     allowPublicClientPrelogin: false,
+    // SEC-34: http only on the loopback hosts (RFC 8252); Better Auth refuses it otherwise for web clients.
+    allowInsecureRedirectUri: isLoopbackHttpUrl,
     ...OAUTH_LIFETIMES,
     storeTokens: "hashed",
     storeClientSecret: "hashed",
