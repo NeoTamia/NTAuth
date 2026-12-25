@@ -9,7 +9,7 @@
     "start": "bun --bun .output/server/index.mjs",
     "test:coverage": "vitest run --coverage",
     "test:unit": "vitest run",
-    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && bun check -p server"
+    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && bun check -p server && bun check -p tests --runExternalCode"
   },
   "dependencies": {
     "@lucide/vue": "catalog:",

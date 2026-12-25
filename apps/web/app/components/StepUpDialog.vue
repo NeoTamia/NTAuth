@@ -1,63 +1,99 @@
 <script setup lang="ts">
-  // Minimal step-up dialog from the socle; lot L6 owns its final design (spec 5.3).
-  import { ApiError } from "~/lib/api-error";
+  // Global MFA step-up (spec 5.3): 6-digit code, paste accepted, submitted at the sixth digit. On
+  // success the elevation end is stored for the header and the pending request is replayed once.
+  import { ApiError, toApiError } from "~/lib/api-error";
   import { problemMessage } from "~/lib/messages";
 
   const stepUp = useStepUp();
+  const { v1 } = useApi();
   const code = ref("");
   const error = ref("");
   const busy = ref(false);
+  const countdown = useCountdown();
+  const otp = ref<{ focus: () => void; select: () => void }>();
+
+  watch(
+    () => stepUp.open.value,
+    open => {
+      if (open) {
+        code.value = "";
+        error.value = "";
+      }
+    }
+  );
 
   async function submit() {
-    if (!/^\d{6}$/.test(code.value)) return;
+    if (!/^\d{6}$/.test(code.value) || busy.value || countdown.active.value) return;
     busy.value = true;
     error.value = "";
     try {
-      const response = await fetch("/api/v1/mfa/challenge", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: code.value }),
+      // The raw Eden call, not useApi().call: a failure here must never open this dialog again.
+      const result = await v1.mfa.challenge.post({ code: code.value }).catch(() => {
+        throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
       });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { code?: string };
-        throw new ApiError({ status: response.status, code: (body.code as ApiError["code"]) ?? "UNKNOWN_ERROR" });
-      }
+      if (result.error) throw toApiError(result.error.status, result.error.value, result.response?.headers);
       code.value = "";
-      stepUp.settle(true);
+      stepUp.settle(true, result.data?.elevatedUntil ?? new Date(Date.now() + 10 * 60_000));
     } catch (failure) {
-      error.value = problemMessage(failure instanceof ApiError ? failure.code : undefined);
+      const apiError = failure instanceof ApiError ? failure : new ApiError({ status: 0, code: "UNKNOWN_ERROR" });
+      if (apiError.code === "AUTHENTICATION_REQUIRED") {
+        stepUp.settle(false);
+        await navigateTo(`/sign-in?redirect=${encodeURIComponent(useRoute().fullPath)}`);
+        return;
+      }
+      if (apiError.code === "MFA_LOCKED" || apiError.code === "RATE_LIMITED")
+        countdown.start(apiError.retryAfterSeconds);
+      error.value = problemMessage(apiError.code);
+      code.value = "";
+      await nextTick();
+      otp.value?.focus();
     } finally {
       busy.value = false;
     }
   }
+
+  const open = computed({
+    get: () => stepUp.open.value,
+    set: value => {
+      if (!value) stepUp.settle(false);
+    },
+  });
 </script>
 
 <template>
-  <div
-    v-if="stepUp.open.value"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 px-5"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="step-up-title"
+  <UiDialog
+    v-model:open="open"
+    title="Confirmer votre identité"
+    description="Cette action demande le mode administrateur. Saisissez le code à 6 chiffres affiché par votre application d'authentification."
+    size="sm"
   >
-    <form class="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl" @submit.prevent="submit">
-      <h2 id="step-up-title" class="text-lg font-semibold text-slate-950">Confirmer votre identité</h2>
-      <p class="mt-2 text-sm text-slate-600">Saisissez le code à 6 chiffres de votre application d'authentification.</p>
-      <label for="step-up-code" class="mt-4 block text-sm font-medium text-slate-800">Code</label>
-      <UiInput
-        id="step-up-code"
-        v-model="code"
-        class="mt-1"
-        inputmode="numeric"
-        autocomplete="one-time-code"
-        maxlength="6"
-      />
-      <p v-if="error" class="mt-2 text-sm text-red-700" aria-live="assertive">{{ error }}</p>
-      <div class="mt-5 flex justify-end gap-2">
-        <UiButton type="button" variant="ghost" @click="stepUp.settle(false)">Annuler</UiButton>
-        <UiButton type="submit" :disabled="busy">Valider</UiButton>
+    <form novalidate @submit.prevent="submit">
+      <UiField id="step-up-code" label="Code de vérification" :error="error">
+        <template #default="{ describedby, invalid }">
+          <AppOtpInput
+            id="step-up-code"
+            ref="otp"
+            v-model="code"
+            autofocus
+            :invalid="invalid"
+            :describedby="describedby"
+            :disabled="busy || countdown.active.value"
+            @complete="submit"
+          />
+        </template>
+      </UiField>
+      <p v-if="countdown.active.value" class="mt-2 text-sm text-ink-muted" aria-live="polite">
+        Nouvel essai possible dans {{ formatWait(countdown.remaining.value) }}.
+      </p>
+      <p class="mt-3 text-[0.8125rem] leading-5 text-ink-muted">
+        Le mode administrateur dure 10 minutes pour cette session.
+      </p>
+      <div class="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <UiButton type="button" variant="secondary" @click="open = false">Annuler</UiButton>
+        <UiButton type="submit" :loading="busy" :disabled="code.length !== 6 || countdown.active.value"
+          >Valider</UiButton
+        >
       </div>
     </form>
-  </div>
+  </UiDialog>
 </template>

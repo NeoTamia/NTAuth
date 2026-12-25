@@ -16,7 +16,14 @@ test("S8 sign-in against Better Auth core, then sign-out", async ({ page }) => {
   await page.getByRole("button", { name: "Se connecter" }).click();
   await expect(page).toHaveURL(/\/account$/);
   await expect(page.getByTestId("account-name")).toHaveText("Alice E2E");
-  await page.getByRole("button", { name: "Se déconnecter" }).click();
+  // Sign-out sits in the account menu once GET /api/v1/me answers (lot L1), in the header before.
+  const menu = page.getByTestId("account-menu");
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Se déconnecter" }).click();
+  } else {
+    await page.getByRole("button", { name: "Se déconnecter" }).click();
+  }
   await expect(page).toHaveURL(/\/signed-out$/);
   await page.goto("/account");
   await expect(page).toHaveURL(/\/sign-in/);

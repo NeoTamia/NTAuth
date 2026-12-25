@@ -2,12 +2,8 @@
 // packages/api-client plus `call`, which applies the global error behaviours.
 import { createApiClient } from "@neotamia/ntauth-api-client";
 import { ApiError, toApiError } from "~/lib/api-error";
-
-interface EdenResult<T> {
-  data: T | null;
-  error: { status: number; value: unknown } | null;
-  response?: Response;
-}
+import type { ApiResult, ContractApi, ContractV1 } from "~/lib/api/contract";
+import { repairPolicyDocuments } from "~/lib/api/repair";
 
 export function apiBaseUrl(): string {
   const config = useRuntimeConfig();
@@ -19,19 +15,23 @@ export function useApi() {
   const stepUp = useStepUp();
   const headers = import.meta.server ? useRequestHeaders(["cookie"]) : {};
   const api = createApiClient(apiBaseUrl(), { headers });
+  // Contract view of the same Eden client until the lot routes are part of `App` (see lib/api/contract.ts).
+  const v1: ContractV1 = (api as unknown as ContractApi).api.v1;
 
   /**
    * Runs one API call. 401 sends to the sign-in page, 428 to MFA enrollment, 403 MFA_CHALLENGE_REQUIRED
    * opens the step-up dialog and replays the call once. Every failure is thrown as an ApiError.
    */
-  async function call<T>(request: () => Promise<EdenResult<T>>, replayed = false): Promise<T> {
-    let result: EdenResult<T>;
+  async function call<T>(request: () => Promise<ApiResult<T>>, replayed = false): Promise<T> {
+    let result: ApiResult<T>;
     try {
       result = await request();
     } catch {
       throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
     }
-    if (!result.error) return result.data as T;
+    if (!result.error) return repairPolicyDocuments(result.data as T);
+    // Eden reports a fetch that never got a response as status 503 without `response`.
+    if (!result.response) throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
     const error = toApiError(result.error.status, result.error.value, result.response?.headers);
     const back = encodeURIComponent(route.fullPath);
     if (error.code === "AUTHENTICATION_REQUIRED") await navigateTo(`/sign-in?redirect=${back}`);
@@ -42,5 +42,5 @@ export function useApi() {
     throw error;
   }
 
-  return { api, call };
+  return { api, v1, call };
 }
