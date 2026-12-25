@@ -17,6 +17,7 @@ import {
   elevatedAdmin,
   nextLocation,
   prepareOAuthWorld,
+  runAuthorization,
   type OAuthFixture,
 } from "./oauth/support";
 
@@ -529,6 +530,19 @@ const FIXTURES: Record<string, MutationFixture> = {
       path: `/api/v1/oauth-clients/${await createOAuthClient()}/secret/rotate`,
       body: {},
     }),
+  },
+  "DELETE /api/v1/me/oauth-consents/:consentId": {
+    action: "oauth.consent.revoked",
+    arrange: async () => {
+      const client = await signIn(runtime, world.alice);
+      await runAuthorization(client, world.alice, { select: world.acme.id });
+      const page = await expectOk(
+        client.get<{ items: { id: string; organization: { id: string } | null }[] }>("/api/v1/me/oauth-consents")
+      );
+      const consent = page.items.find(item => item.organization?.id === world.acme.id);
+      if (!consent) throw new Error("no NTScout consent for Acme");
+      return { client, path: `/api/v1/me/oauth-consents/${consent.id}` };
+    },
   },
   "POST /api/v1/oauth/signing-keys/rotate": {
     action: "oauth.signing_key.rotated",
