@@ -14,9 +14,8 @@ export interface ProblemExtras {
 type ProblemStatusOf<Code extends ProblemCode> = (typeof PROBLEMS)[Code]["status"];
 
 /**
- * Body of every problem response. Named on purpose: the App type repeats it for each status of each
- * route, and an inline object with the full code and title unions made the declarations of
- * `createApp` exceed the compiler's serialization limit (TS7056).
+ * Body of every problem response. Elysia prints it inline for each route that returns `problemOf`
+ * itself, so it keeps `title` as a string instead of the union of the catalogue titles.
  */
 export interface ProblemDocument<Code extends string = ProblemCode> {
   readonly type: string;
@@ -73,18 +72,11 @@ export function validationIssues(error: ValidationError): ProblemIssue[] {
   });
 }
 
-type WideProblem = ElysiaStatus<ProblemStatusOf<ProblemCode>, ProblemDocument<string>>;
-
 /**
- * Maps known errors to their problem; anything else is a 500 without details. The return type is
- * widened on purpose: Elysia adds it to every status of every route, and the full code union there
- * made the App type too large to serialize (TS7056).
+ * Maps known errors to their problem; anything else is a 500 without details. Only the error hook
+ * calls it, and that hook is typed `unknown` so that its answers stay out of the App type.
  */
-export function problemFromError(requestId: string, error: unknown): WideProblem | undefined {
-  return mapError(requestId, error) as WideProblem | undefined;
-}
-
-function mapError(requestId: string, error: unknown) {
+export function problemFromError(requestId: string, error: unknown) {
   if (error instanceof DomainError) {
     return problemOf(requestId, error.code, {
       ...(error.detail === undefined ? {} : { detail: error.detail }),

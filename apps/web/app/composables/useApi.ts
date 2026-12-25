@@ -31,7 +31,7 @@ export function useApi() {
     if (!result.error) return result.data as T;
     // Eden reports a fetch that never got a response as status 503 without `response`.
     if (!result.response) throw new ApiError({ status: 0, code: "NETWORK_ERROR" });
-    const error = toApiError(result.error.status, result.error.value, result.response?.headers);
+    const error = toApiError(result.response.status, result.error.value, result.response.headers);
     const back = encodeURIComponent(route.fullPath);
     if (error.code === "AUTHENTICATION_REQUIRED") await navigateTo(`/sign-in?redirect=${back}`);
     else if (error.code === "MFA_ENROLLMENT_REQUIRED") await navigateTo(`/account/security/mfa?redirect=${back}`);

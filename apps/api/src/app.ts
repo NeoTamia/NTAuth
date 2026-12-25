@@ -153,7 +153,10 @@ export function createApp(deps: AppDependencies) {
           return problemOf(requestId, "RATE_LIMITED", { retryAfterSeconds: rejection.retryAfterSeconds });
         }
       })
-      .onError(async ({ error, request, route }) => {
+      // `unknown` on purpose (NTAUTH-139): Elysia adds what an error hook returns to every status of
+      // every route of the App type, which tripled its size and made each new code cost about 50 KB.
+      // Clients read any failure as a catalogue problem (docs/v2/app-type.md).
+      .onError(async ({ error, request, route }): Promise<unknown> => {
         const requestId = requestIdOf(request);
         if (error instanceof DomainError && error.code === "FORBIDDEN" && !isDenialAudited(error)) {
           await auditForbidden(deps, request, requestId, route ?? "unknown");
