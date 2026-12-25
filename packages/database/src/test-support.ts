@@ -4,7 +4,6 @@ import { sql } from "drizzle-orm";
 import { createDatabase, type Database, type DatabaseConnection, type DatabaseOptions } from "./client";
 import { runMigrations } from "./migrations";
 import type { IamInvalidation, IamInvalidationScope } from "./repositories/iam";
-import type { ActiveMembership, EligibleOrganization } from "./repositories/organizations";
 import { session, user, type UserStatus } from "./schema/auth";
 import { services } from "./schema/iam";
 import {
@@ -135,35 +134,6 @@ export function createRecordingIamInvalidation(): IamInvalidation & { scopes: Ia
     scopes,
     async invalidate(next) {
       scopes.push(...next);
-    },
-  };
-}
-
-/** In-memory doubles of the frozen L2 and L3 lookups, for lots that test before those land. */
-export function createMembershipDirectoryDouble(seed: {
-  memberships?: ActiveMembership[];
-  eligible?: Record<string, EligibleOrganization[]>;
-  grants?: { userId: string; organizationId: string; service: string }[];
-}) {
-  return {
-    async getActiveMembership(_db: unknown, userId: string, organizationId: string): Promise<ActiveMembership | null> {
-      return (
-        seed.memberships?.find(entry => entry.userId === userId && entry.organizationId === organizationId) ?? null
-      );
-    },
-    async listEligibleOrganizations(_db: unknown, userId: string, service: string): Promise<EligibleOrganization[]> {
-      return seed.eligible?.[`${userId}:${service}`] ?? [];
-    },
-    async hasActiveServiceGrant(
-      _db: unknown,
-      subject: { userId: string; organizationId: string; service: string }
-    ): Promise<boolean> {
-      return (seed.grants ?? []).some(
-        grant =>
-          grant.userId === subject.userId &&
-          grant.organizationId === subject.organizationId &&
-          grant.service === subject.service
-      );
     },
   };
 }

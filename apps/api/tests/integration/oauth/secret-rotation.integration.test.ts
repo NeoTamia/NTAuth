@@ -4,7 +4,6 @@
 // oxlint-disable eslint/no-await-in-loop -- requests run one after another on purpose.
 import { afterAll, describe, expect, test } from "bun:test";
 import { assertSigningKeysDecryptable } from "@/auth/better-auth";
-import { oauthBindingOf } from "@/auth/oauth";
 import type { Runtime } from "@/runtime";
 import { createTestRuntime } from "../../support/runtime";
 import {
@@ -42,7 +41,6 @@ describe("SEC-15 BETTER_AUTH_SECRETS rotation", () => {
 
     const second = await createTestRuntime({ env: { BETTER_AUTH_SECRETS: `${B},${A}` }, reset: false });
     runtimes.push(second);
-    oauthBindingOf(second.auth)?.useDirectory(fixture.world.double);
     await assertSigningKeysDecryptable(second.auth, second.connection.db);
     expect((await refresh(backend(second), tokens.refresh_token)).status).toBe(200);
     const again = await runAuthorization(browser(second), fixture.alice, { select: fixture.acme.id });

@@ -128,7 +128,7 @@ describe("P7 authorization code + PKCE", () => {
     expect(claims.organization_id).toBe(fixture.acme.id);
     expect(claims.sid).toBe(decodeJwt(tokens.access_token).payload.sid);
 
-    fixture.world.revokeGrant(fixture.alice.id, fixture.acme.id);
+    await fixture.world.revokeGrant(fixture.alice.id, fixture.acme.id);
     const denied = await refresh(backend(runtime), first.body.refresh_token);
     expect(denied.status).toBe(400);
     expect(denied.body.error).toBe("invalid_grant");
@@ -156,7 +156,7 @@ describe("P7 authorization code + PKCE", () => {
   });
 
   test("D10 a single eligible organization is selected without the page", async () => {
-    fixture.world.revokeGrant(fixture.alice.id, fixture.beta.id);
+    await fixture.world.revokeGrant(fixture.alice.id, fixture.beta.id);
     const flow = await runAuthorization(browser(runtime), fixture.alice);
     expect(flow.pages).toEqual(["/sign-in", "/consent"]);
     const tokens = await exchangeCode(backend(runtime), flow);
@@ -164,8 +164,8 @@ describe("P7 authorization code + PKCE", () => {
   });
 
   test("P7 no eligible organization: empty list, then access_denied back to the client", async () => {
-    fixture.world.revokeGrant(fixture.alice.id, fixture.acme.id);
-    fixture.world.revokeGrant(fixture.alice.id, fixture.beta.id);
+    await fixture.world.revokeGrant(fixture.alice.id, fixture.acme.id);
+    await fixture.world.revokeGrant(fixture.alice.id, fixture.beta.id);
     const client = browser(runtime);
     const prepared = await authorizationUrl();
     const login = nextLocation(await client.get(prepared.url));
@@ -274,7 +274,7 @@ describe("P7 authorization code + PKCE", () => {
 
   test("SEC-22 membership suspended between consent and code exchange: invalid_grant", async () => {
     const flow = await runAuthorization(browser(runtime), fixture.alice, { select: fixture.acme.id });
-    fixture.world.suspendMembership(fixture.alice.id, fixture.acme.id);
+    await fixture.world.suspendMembership(fixture.alice.id, fixture.acme.id);
     const tokens = await exchangeCode(backend(runtime), flow);
     expect(tokens.status).toBe(400);
     expect(tokens.body.error).toBe("invalid_grant");
@@ -293,7 +293,7 @@ describe("P7 authorization code + PKCE", () => {
     expect(await verifyCode(signedOut.tokens.access_token)).toBe("INVALID_TOKEN");
 
     const removed = await tokensFor(fixture.beta.id);
-    fixture.world.suspendMembership(fixture.alice.id, fixture.beta.id);
+    await fixture.world.suspendMembership(fixture.alice.id, fixture.beta.id);
     expect((await refresh(backend(runtime), removed.tokens.refresh_token)).body.error).toBe("invalid_grant");
   });
 

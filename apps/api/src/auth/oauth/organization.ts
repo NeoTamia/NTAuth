@@ -7,7 +7,12 @@ import {
   saveAuthorizationContext,
   userStatus,
 } from "@neotamia/ntauth-database/repositories/oauth";
-import type { EligibleOrganization } from "@neotamia/ntauth-database/repositories/organizations";
+import { hasActiveServiceGrant } from "@neotamia/ntauth-database/repositories/iam";
+import {
+  getActiveMembership,
+  listEligibleOrganizations,
+  type EligibleOrganization,
+} from "@neotamia/ntauth-database/repositories/organizations";
 import { audienceForService } from "@neotamia/permissions";
 import type { OAuthClaimExtensionInput } from "@better-auth/oauth-provider";
 import { APIError } from "better-auth";
@@ -37,9 +42,9 @@ export async function isEligible(
   subject: { userId: string; organizationId: string; service: string }
 ): Promise<boolean> {
   if (!UUID.test(subject.organizationId)) return false;
-  const membership = await runtime.directory.getActiveMembership(runtime.db, subject.userId, subject.organizationId);
+  const membership = await getActiveMembership(runtime.db, subject.userId, subject.organizationId);
   if (!membership) return false;
-  return runtime.directory.hasActiveServiceGrant(runtime.db, subject);
+  return hasActiveServiceGrant(runtime.db, subject);
 }
 
 /** Organizations the user may pick for this request, sorted by the L2 lookup (name, then ID). */
@@ -48,7 +53,7 @@ export async function eligibleOrganizations(
   userId: string,
   service: string
 ): Promise<EligibleOrganization[]> {
-  return runtime.directory.listEligibleOrganizations(runtime.db, userId, service);
+  return listEligibleOrganizations(runtime.db, userId, service);
 }
 
 export async function selectOrganization(

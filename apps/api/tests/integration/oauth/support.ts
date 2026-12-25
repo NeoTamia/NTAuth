@@ -1,11 +1,9 @@
 // oxlint-disable eslint/no-await-in-loop -- fixtures and protocol steps run one after another on purpose.
 // Shared support of the OAuth integration tests (lot L4): a runtime with the OAuth extension bound,
-// the L2/L3 lookups replaced by the socle's in-memory double (until those lots land), the seeded
-// NTScout client, and a minimal relying party that walks the P7 browser flow through the real API.
-import type { ActiveMembership, EligibleOrganization } from "@neotamia/ntauth-database/repositories/organizations";
+// the real L2/L3 tables behind its membership and grant checks, the seeded NTScout client, and a
+// minimal relying party that walks the P7 browser flow through the real API.
 import { seedNtscout } from "@neotamia/ntauth-database/repositories/oauth";
 import {
-  createMembershipDirectoryDouble,
   grantTestPlatformAdmin,
   insertTestMembership,
   insertTestOrganization,
@@ -16,7 +14,7 @@ import { schema } from "@neotamia/ntauth-database";
 import { createLogger } from "@neotamia/ntauth-observability";
 import { createPkcePair, createTestHttpClient, randomState, type TestHttpClient } from "@neotamia/ntauth-test-utils";
 import { NTSCOUT_AUDIENCE } from "@neotamia/permissions";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { oauthBindingOf } from "@/auth/oauth";
 import type { Runtime } from "@/runtime";
 import { TEST_ORIGIN } from "../../support/env";
@@ -26,74 +24,47 @@ export const REDIRECT_URI = "https://ntscout.example.test/auth/callback";
 export const POST_LOGOUT_URI = "https://ntscout.example.test/";
 export const NTSCOUT_SCOPES = "openid profile email offline_access ntscout:access";
 
-type Role = "owner" | "admin" | "member";
-
-/** Mutable world behind the L2/L3 double: memberships, eligibility and grants stay consistent. */
+/**
+ * The rows behind the L2/L3 lookups (memberships, grants), written in the real tables so the
+ * authorization server reads them through `getActiveMembership`, `listEligibleOrganizations` and
+ * `hasActiveServiceGrant`.
+ */
 export class DirectoryWorld {
-  readonly seed: {
-    memberships: ActiveMembership[];
-    eligible: Record<string, EligibleOrganization[]>;
-    grants: { userId: string; organizationId: string; service: string }[];
-  } = { memberships: [], eligible: {}, grants: [] };
-  readonly double = createMembershipDirectoryDouble(this.seed);
-  readonly #organizations = new Map<string, { name: string; slug: string }>();
+  constructor(
+    readonly db: Runtime["connection"]["db"],
+    readonly actorUserId: string
+  ) {}
 
-  organization(id: string, name: string, slug: string): void {
-    this.#organizations.set(id, { name, slug });
+  async grant(userId: string, organizationId: string, service = "ntscout"): Promise<void> {
+    await this.db
+      .insert(schema.serviceGrants)
+      .values({ userId, organizationId, service, createdByUserId: this.actorUserId });
   }
 
-  member(userId: string, organizationId: string, role: Role = "member"): void {
-    const organization = this.#organizations.get(organizationId);
-    if (!organization) throw new Error("Unknown test organization");
-    this.seed.memberships.push({
-      organizationId,
-      organizationName: organization.name,
-      organizationSlug: organization.slug,
-      userId,
-      role,
-    });
-    this.#refresh();
+  async revokeGrant(userId: string, organizationId: string, service = "ntscout"): Promise<void> {
+    await this.db
+      .update(schema.serviceGrants)
+      .set({ status: "revoked", revokedAt: new Date(), revokedByUserId: this.actorUserId })
+      .where(
+        and(
+          eq(schema.serviceGrants.userId, userId),
+          eq(schema.serviceGrants.organizationId, organizationId),
+          eq(schema.serviceGrants.service, service),
+          eq(schema.serviceGrants.status, "active")
+        )
+      );
   }
 
-  grant(userId: string, organizationId: string, service = "ntscout"): void {
-    this.seed.grants.push({ userId, organizationId, service });
-    this.#refresh();
-  }
-
-  revokeGrant(userId: string, organizationId: string): void {
-    this.seed.grants = this.seed.grants.filter(g => !(g.userId === userId && g.organizationId === organizationId));
-    this.#refresh();
-  }
-
-  suspendMembership(userId: string, organizationId: string): void {
-    this.seed.memberships = this.seed.memberships.filter(
-      m => !(m.userId === userId && m.organizationId === organizationId)
-    );
-    this.#refresh();
-  }
-
-  #refresh(): void {
-    // The double reads these arrays by reference: rebuild them in place.
-    const grants = [...this.seed.grants];
-    const memberships = [...this.seed.memberships];
-    this.seed.grants.splice(0, this.seed.grants.length, ...grants);
-    this.seed.memberships.splice(0, this.seed.memberships.length, ...memberships);
-    for (const key of Object.keys(this.seed.eligible)) delete this.seed.eligible[key];
-    for (const membership of memberships) {
-      for (const grant of grants) {
-        if (grant.userId !== membership.userId || grant.organizationId !== membership.organizationId) continue;
-        const key = `${grant.userId}:${grant.service}`;
-        const organization = this.#organizations.get(membership.organizationId);
-        if (!organization) continue;
-        (this.seed.eligible[key] ??= []).push({
-          id: membership.organizationId,
-          name: organization.name,
-          slug: organization.slug,
-          role: membership.role,
-        });
-      }
-    }
-    for (const list of Object.values(this.seed.eligible)) list.sort((a, b) => a.name.localeCompare(b.name));
+  async suspendMembership(userId: string, organizationId: string): Promise<void> {
+    await this.db
+      .update(schema.organizationMembers)
+      .set({ status: "suspended" })
+      .where(
+        and(
+          eq(schema.organizationMembers.userId, userId),
+          eq(schema.organizationMembers.organizationId, organizationId)
+        )
+      );
   }
 }
 
@@ -112,6 +83,9 @@ export const capturedLogs: string[] = [];
 export async function createOAuthRuntime(options: Parameters<typeof createTestRuntime>[0] = {}): Promise<Runtime> {
   return createTestRuntime({
     ...options,
+    // The protocol suites sign the same user in dozens of times from one peer; the limits of SEC-09
+    // and SEC-25 have their own suite (identity/rate-limit-rules).
+    env: { RATE_LIMIT_ENABLED: "false", ...options.env },
     overrides: { logger: createLogger("api", { sink: line => capturedLogs.push(line) }), ...options.overrides },
   });
 }
@@ -128,13 +102,11 @@ export async function prepareOAuthWorld(runtime: Runtime): Promise<OAuthFixture>
   await resetDatabase(db);
   if (keys.length > 0) await db.insert(schema.jwks).values(keys);
   await runtime.redis.send("FLUSHDB", []);
-  const world = new DirectoryWorld();
-  const binding = oauthBindingOf(runtime.auth);
-  if (!binding) throw new Error("OAuth extension missing");
-  binding.useDirectory(world.double);
+  if (!oauthBindingOf(runtime.auth)) throw new Error("OAuth extension missing");
 
   const admin = await createUserWithPassword(runtime, { name: "Admin" });
   await grantTestPlatformAdmin(db, admin.id);
+  const world = new DirectoryWorld(db, admin.id);
   await seedNtscout(db, { redirectUris: [REDIRECT_URI], postLogoutRedirectUris: [POST_LOGOUT_URI] });
 
   const alice = await createUserWithPassword(runtime, {
@@ -144,10 +116,8 @@ export async function prepareOAuthWorld(runtime: Runtime): Promise<OAuthFixture>
   const acmeRow = await insertTestOrganization(db, { name: "Acme", slug: `acme-${crypto.randomUUID().slice(0, 8)}` });
   const betaRow = await insertTestOrganization(db, { name: "Beta", slug: `beta-${crypto.randomUUID().slice(0, 8)}` });
   for (const organization of [acmeRow, betaRow]) {
-    world.organization(organization.id, organization.name, organization.slug);
     await insertTestMembership(db, { organizationId: organization.id, userId: alice.id });
-    world.member(alice.id, organization.id);
-    world.grant(alice.id, organization.id);
+    await world.grant(alice.id, organization.id);
   }
   return { runtime, world, admin, alice, acme: acmeRow, beta: betaRow };
 }

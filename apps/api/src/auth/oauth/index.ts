@@ -15,20 +15,15 @@ import {
   SIGNING_KEYS,
 } from "./config";
 import { currentAuthorizationRequest } from "./better-auth-internals";
-import { OAuthBinding, registerBinding, repositoryDirectory, type MembershipDirectory } from "./context";
+import { OAuthBinding, registerBinding } from "./context";
 import { TOKEN_ENDPOINT_AUTH_METHODS } from "./discovery";
 import { accessTokenClaims, consentOrganization, shouldSelectOrganization } from "./organization";
 import { createProtocolPlugin } from "./protocol";
 import { adminClientScope } from "./admin-scope";
 import { notifySigningKeysChanged } from "./signing-key-events";
 
-export interface OAuthExtensionOptions {
-  /** L2/L3 lookups; the real repositories by default. */
-  directory?: MembershipDirectory;
-}
-
-export function createOAuthExtension(options: OAuthExtensionOptions = {}): AuthExtension {
-  const binding = new OAuthBinding(options.directory ?? repositoryDirectory);
+export function createOAuthExtension(): AuthExtension {
+  const binding = new OAuthBinding();
   const protocol = createProtocolPlugin(binding);
   registerBinding(protocol, binding);
 
@@ -114,5 +109,5 @@ export function createOAuthExtension(options: OAuthExtensionOptions = {}): AuthE
   return { plugins: [signing, protocol, provider], authPaths: OAUTH_AUTH_PATHS };
 }
 
-export { oauthBindingOf, type MembershipDirectory, type OAuthRuntime } from "./context";
+export { oauthBindingOf, type OAuthRuntime } from "./context";
 export { createNTAuthAccessTokenVerifier, type NTAuthAccessTokenVerifier } from "./verifier";
