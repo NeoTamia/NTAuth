@@ -1,6 +1,7 @@
 // Services and their catalogue (spec 1.5): reads for any session, service creation and ownership
 // for elevated platform administrators, catalogue writes for the service owner.
 import {
+  ApiProblemSchema,
   CatalogEntryParamsSchema,
   CatalogEntrySchema,
   CatalogPageSchema,
@@ -40,6 +41,20 @@ export function serviceRoutes(deps: RouteDependencies) {
       async ({ request, query }) => {
         await guards.requireSession(request);
         return listServices(db, query);
+      }
+    )
+    .get(
+      "/services/:serviceKey",
+      {
+        params: ServiceParamsSchema,
+        // Only the 404 is documented: the catalogue page shows "not found" on it (docs/v2/app-type.md).
+        response: { 200: ServiceSchema, 404: ApiProblemSchema },
+        detail: routeAccess("Session"),
+      },
+      async ({ request, params }) => {
+        // Same rights as the list: any session reads the services.
+        await guards.requireSession(request);
+        return scopeOrNotFound(getService(db, params.serviceKey));
       }
     )
     .post(

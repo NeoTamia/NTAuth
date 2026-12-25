@@ -975,6 +975,12 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     if (service.owner.userId === context.user?.id) return undefined;
     return isPlatformAdmin(context.user) ? requirePlatformAdmin(context) : problem("FORBIDDEN");
   }
+  route("GET", "/api/v1/services/:serviceKey", context => {
+    const missing = requireSession(context);
+    if (missing) return missing;
+    const service = world.services.find(entry => entry.key === context.params.serviceKey);
+    return service ? json(service) : problem("NOT_FOUND");
+  });
   route("PATCH", "/api/v1/services/:serviceKey", context => {
     const key = context.params.serviceKey as string;
     const denied =
@@ -1126,6 +1132,11 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     return json(groupView(group), 201);
   });
   const groupOf = (groupId: string) => world.groups.find(group => group.id === groupId);
+  route("GET", "/api/v1/groups/:groupId", context => {
+    const group = groupOf(context.params.groupId as string);
+    if (!group) return requireSession(context) ?? problem("NOT_FOUND");
+    return requireOrgAdmin(context, group.organizationId) ?? json(groupView(group));
+  });
   route("PATCH", "/api/v1/groups/:groupId", context => {
     const group = groupOf(context.params.groupId as string);
     if (!group) return problem("NOT_FOUND");

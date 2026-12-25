@@ -19,12 +19,12 @@
   const { organization, readOnly } = useOrganization(orgId);
   const notFound = new ApiError({ status: 404, code: "NOT_FOUND" });
 
-  // There is no GET for one group: it comes from the organization's list.
+  // A group of another organization answers 404, like an unknown one.
   const group = useAsyncData<Group | null>(
     () => `org-group:${orgId.value}:${groupId.value}`,
     async () => {
-      const page = await call(() => v1.organizations({ orgId: orgId.value }).groups.get({ query: { limit: 100 } }));
-      return page.items.find(item => item.id === groupId.value) ?? null;
+      const found = await call(() => v1.groups({ groupId: groupId.value }).get());
+      return found.organizationId === orgId.value ? found : null;
     }
   );
   useHead({ title: computed(() => group.data.value?.name ?? "Groupe") });

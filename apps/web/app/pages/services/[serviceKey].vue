@@ -18,13 +18,9 @@
   const toast = useToast();
   const { isPlatformAdmin } = useMe();
 
-  // There is no GET by key: the service comes from the list (a handful of services in V1).
   const serviceState = useAsyncData<Service | null>(
     () => `service:${serviceKey.value}`,
-    async () => {
-      const page = await call(() => v1.services.get({ query: { limit: 100 } }));
-      return page.items.find(service => service.key === serviceKey.value) ?? null;
-    },
+    () => call(() => v1.services({ serviceKey: serviceKey.value }).get()),
     { watch: [serviceKey] }
   );
   const service = serviceState.data;
