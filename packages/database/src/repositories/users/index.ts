@@ -189,16 +189,24 @@ async function lockUser(tx: Transaction, userId: string): Promise<{ status: User
 /**
  * Locks every platform administrator assignment, then checks that one with an active account
  * remains besides `targetUserId`: concurrent demotions or suspensions serialize on these rows.
+ * The statuses are read by a second statement (V2-15): under READ COMMITTED a statement keeps the
+ * snapshot it started with, so reading them in the locking statement would miss the suspension
+ * committed by the transaction it waited for, and two administrators suspending each other would
+ * both pass.
  */
 async function assertAnotherActivePlatformAdmin(tx: Transaction, targetUserId: string): Promise<void> {
-  const rows = await tx.execute<{ user_id: string; status: UserStatus }>(sql`
-    select p.user_id, u.status
-    from platform_role_assignments p join "user" u on u.id = p.user_id
-    where p.role = 'platform_admin'
-    order by p.user_id
-    for update of p
+  const holders = await tx.execute<{ user_id: string }>(sql`
+    select user_id from platform_role_assignments where role = 'platform_admin' order by user_id for update
   `);
-  if (!rows.some(row => row.user_id !== targetUserId && row.status === "active")) {
+  const others = holders.map(row => row.user_id).filter(userId => userId !== targetUserId);
+  if (others.length === 0) throw new DomainError("LAST_PLATFORM_ADMIN_REQUIRED");
+  const rows = await tx.execute<{ status: UserStatus }>(sql`
+    select status from "user" where id in (${sql.join(
+      others.map(userId => sql`${userId}`),
+      sql`, `
+    )})
+  `);
+  if (!rows.some(row => row.status === "active")) {
     throw new DomainError("LAST_PLATFORM_ADMIN_REQUIRED");
   }
 }

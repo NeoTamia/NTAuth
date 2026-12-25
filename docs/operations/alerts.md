@@ -58,3 +58,25 @@ trafic est légitime.
 À surveiller dans l'audit (écran `/admin/audit`, export NDJSON) : `mfa.locked`,
 `rate_limit.locked`, `authorization.denied`, `oauth.refresh.replay_detected` (rejeu d'un refresh
 token, famille révoquée), `oauth.signing_key.rotated`, `mfa.reset`, `platform_role.*`.
+
+### Reprise : plus aucun platform admin actif
+
+Les routes refusent de suspendre, désactiver, supprimer ou rétrograder le dernier platform admin
+actif (`409 LAST_PLATFORM_ADMIN_REQUIRED`), y compris quand deux admins agissent l'un sur l'autre en
+même temps (V2-15). Si l'état arrive quand même (restauration partielle, intervention SQL), la CLI
+`db:bootstrap-admin` ne crée rien tant qu'une affectation existe. Réactiver un admin suspendu ou
+désactivé, en le nommant par son email, puis vérifier :
+
+```sql
+begin;
+update "user" set status = 'active', status_changed_at = now()
+where email = 'admin@example.com' and status in ('suspended', 'deactivated')
+  and id in (select user_id from platform_role_assignments where role = 'platform_admin');
+select count(*) from platform_role_assignments p join "user" u on u.id = p.user_id
+where p.role = 'platform_admin' and u.status = 'active'; -- attendu : 1 ou plus
+commit;
+```
+
+L'admin se reconnecte (ses sessions ont été révoquées par la suspension) et repasse l'élévation MFA.
+Un compte `deleted` ne se réactive pas : créer un nouvel admin avec la CLI après avoir retiré les
+affectations orphelines (`delete from platform_role_assignments where user_id = '<id>'`).
