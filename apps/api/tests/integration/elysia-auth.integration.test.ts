@@ -1,13 +1,12 @@
 // oxlint-disable eslint/no-await-in-loop -- requests run one after another on purpose: cache and refusal order is what these tests check.
-// Owned by lot L5. `@neotamia/elysia-auth` against NTAuth's own token format and, once the OAuth
-// lot (L4) is merged, against tokens issued by the real flow (SEC-02, SEC-19).
+// `@neotamia/elysia-auth` (lot L5) against NTAuth's own token format and against tokens issued by
+// the real flow of lot L4, with effective policies served by lot L3 (SEC-02, SEC-19).
 //
 // The API does not declare the package (lots add no dependency): it is imported from its sources,
 // which resolve `jose`, `elysia` and `@neotamia/permissions` from the package's own directory.
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { NTSCOUT_AUDIENCE, NTSCOUT_SERVICE } from "@neotamia/permissions";
 import { SignJWT, generateKeyPair } from "jose";
-import { createOAuthExtension } from "@/auth/oauth";
 import type { Runtime } from "@/runtime";
 import {
   NTAuthError,
@@ -18,7 +17,15 @@ import {
 import { createResourceServer } from "../../../../tooling/e2e/resource-server/app";
 import { createTestAccessTokens } from "../support/access-token";
 import { TEST_ISSUER, TEST_ORIGIN } from "../support/env";
-import { createTestRuntime } from "../support/runtime";
+import {
+  backend,
+  browser,
+  createOAuthRuntime,
+  elevatedAdmin,
+  exchangeCode,
+  prepareOAuthWorld,
+  runAuthorization,
+} from "./oauth/support";
 
 const ORGANIZATION_ID = "5b0c2f4e-8d1a-4c3b-9e7f-1a2b3c4d5e6f";
 
@@ -63,25 +70,54 @@ describe("SEC-02 elysia-auth accepts the API's token format with baseUrl only", 
 });
 
 /**
- * Merge seam with L4 (and L3 for the policy). Must return an access token issued by the real PKCE
- * flow on `runtime` (seed of the NTScout client and resource, user with an active membership and
- * service grant, policy allowing `ntscout:report:read` on `ntscout:report:*`, then authorize,
- * sign-in with `oauth_query`, organization selection, consent and code exchange), and a function that
- * removes that policy through the IAM API so that `effective-policies` stops allowing the read.
- * Reuse the flow helper of `apps/api/tests/integration/oauth/` rather than rewriting it here.
+ * An access token issued by the real PKCE flow on `runtime` (seeded NTScout client and resource,
+ * Alice with an active membership and service grant in Acme, a policy allowing
+ * `ntscout:report:read` on `ntscout:report:*` attached to her, then authorize, sign-in with
+ * `oauth_query`, organization selection, consent and code exchange), and a function that
+ * deactivates that policy through the IAM API so that `effective-policies` stops allowing the read.
  */
 async function issueRealNtscoutAccess(
-  _runtime: Runtime
+  runtime: Runtime
 ): Promise<{ accessToken: string; revokeReportRead(): Promise<void> }> {
-  throw new Error(
-    "elysia-auth integration: wire issueRealNtscoutAccess to the OAuth flow helper of lot L4 (docs/v2/l5-elysia-auth.md)"
-  );
+  const fixture = await prepareOAuthWorld(runtime);
+  // The seed makes the first platform administrator the owner of the ntscout service.
+  const admin = await elevatedAdmin(runtime, fixture.admin);
+  for (const [kind, identifier] of [
+    ["action", "ntscout:report:read"],
+    ["resource", "ntscout:report:*"],
+  ] as const) {
+    const entry = await admin.post("/api/v1/services/ntscout/catalog", { kind, identifier });
+    if (entry.status !== 201) throw new Error(`catalogue entry failed: ${entry.status} ${entry.text}`);
+  }
+  const policy = await admin.post<{ id: string }>(`/api/v1/organizations/${fixture.acme.id}/policies`, {
+    service: NTSCOUT_SERVICE,
+    name: "Lecture des rapports",
+    document: {
+      version: "2026-01-01",
+      statements: [
+        { sid: "ReadReports", effect: "Allow", actions: ["ntscout:report:read"], resources: ["ntscout:report:*"] },
+      ],
+    },
+  });
+  if (policy.status !== 201) throw new Error(`policy creation failed: ${policy.status} ${policy.text}`);
+  const attached = await admin.post(`/api/v1/policies/${policy.body.id}/attachments`, {
+    principal: { type: "user", userId: fixture.alice.id },
+  });
+  if (attached.status !== 201) throw new Error(`attachment failed: ${attached.status} ${attached.text}`);
+
+  const flow = await runAuthorization(browser(runtime), fixture.alice, { select: fixture.acme.id });
+  const tokens = await exchangeCode(backend(runtime), flow);
+  if (tokens.status !== 200) throw new Error(`code exchange failed: ${tokens.status}`);
+  return {
+    accessToken: tokens.body.access_token,
+    async revokeReportRead() {
+      const updated = await admin.patch(`/api/v1/policies/${policy.body.id}`, { status: "inactive" });
+      if (updated.status !== 200) throw new Error(`policy deactivation failed: ${updated.status} ${updated.text}`);
+    },
+  };
 }
 
-// The real flow exists once L4 registers its Better Auth plugins; until then the socle exposes none.
-const oauthAvailable = createOAuthExtension().plugins.length > 0;
-
-describe.skipIf(!oauthAvailable)("SEC-02 and SEC-19 against tokens issued by the real flow", () => {
+describe("SEC-02 and SEC-19 against tokens issued by the real flow", () => {
   let runtime: Runtime;
   let access: { accessToken: string; revokeReportRead(): Promise<void> };
   const requested: string[] = [];
@@ -99,7 +135,7 @@ describe.skipIf(!oauthAvailable)("SEC-02 and SEC-19 against tokens issued by the
   });
 
   beforeAll(async () => {
-    runtime = await createTestRuntime();
+    runtime = await createOAuthRuntime();
     access = await issueRealNtscoutAccess(runtime);
   });
 
