@@ -1,5 +1,6 @@
 // Lot L4 routes (spec 1.5, 5.2): the public client card, the organization step of the OAuth flow,
-// client and signing key administration, and the root discovery documents. Building this plugin
+// the user's own consents (NTAUTH-138), client and signing key administration, and the root
+// discovery documents. Building this plugin
 // binds the OAuth extension of `deps.auth` to the runtime (see auth/oauth/context.ts).
 import {
   AuthorizationContextRequestSchema,
@@ -11,6 +12,8 @@ import {
   OAuthClientParamsSchema,
   OAuthClientSchema,
   OAuthClientSecretSchema,
+  OAuthConsentPageSchema,
+  OAuthConsentParamsSchema,
   OAuthContinuationSchema,
   OrganizationSelectionSchema,
   PublicOAuthClientSchema,
@@ -30,6 +33,7 @@ import {
 } from "@neotamia/ntauth-database/repositories/oauth";
 import { OAUTH_SCOPE_CATALOG, isOAuthScope } from "@neotamia/permissions";
 import { Elysia } from "elysia";
+import { Type } from "typebox";
 import { oauthBindingOf, type OAuthRuntime } from "../../auth/oauth";
 import { oauthProviderApi } from "../../auth/oauth/provider-api";
 import { verifySignedAuthorizationRequest, type AuthorizationRequest } from "../../auth/oauth/better-auth-internals";
@@ -40,6 +44,7 @@ import {
   toClientContract,
   updateClient,
 } from "../../auth/oauth/clients";
+import { listConsents, revokeConsent } from "../../auth/oauth/consents";
 import { eligibleOrganizations, isEligible, selectOrganization } from "../../auth/oauth/organization";
 import { listSigningKeys, rotateSigningKey } from "../../auth/oauth/signing-keys";
 import { routeAccess } from "../../http/guards";
@@ -163,6 +168,27 @@ export function oauthRoutes(deps: RouteDependencies) {
           body: { postLogin: true, oauth_query: body.oauthQuery },
         });
         return { redirectTo: continuation(next.url, client.redirectUris) };
+      }
+    )
+    .get(
+      "/me/oauth-consents",
+      { response: { 200: OAuthConsentPageSchema }, detail: routeAccess("Session") },
+      async ({ request }) => {
+        const actor = await deps.guards.requireSession(request);
+        return { items: await listConsents(oauth(), actor.userId), nextCursor: null };
+      }
+    )
+    .delete(
+      "/me/oauth-consents/:consentId",
+      { params: OAuthConsentParamsSchema, response: { 204: Type.Undefined() }, detail: routeAccess("Session") },
+      async ({ params, request, status }) => {
+        const actor = await deps.guards.requireSession(request);
+        await revokeConsent(oauth(), {
+          userId: actor.userId,
+          consentId: params.consentId,
+          requestId: requestIdOf(request),
+        });
+        return status(204, undefined);
       }
     )
     .get(

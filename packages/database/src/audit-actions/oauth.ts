@@ -6,6 +6,7 @@ export const OAUTH_AUDIT_ACTIONS = {
   "oauth.organization_selected": [],
   "oauth.consent.granted": ["scopes"],
   "oauth.consent.denied": [],
+  "oauth.consent.revoked": ["revokedRefreshFamilies", "revokedAccessTokens"],
   "oauth.token.issued": ["grantType", "scopes"],
   "oauth.token.refreshed": ["scopes"],
   "oauth.token.denied": ["grantType", "error"],
