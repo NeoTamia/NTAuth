@@ -151,6 +151,38 @@ describe("SEC-11 outbox delivery", () => {
     expect(search.messages[0]?.MessageID).toBe(`${id}@ntauth.test`);
   });
 
+  test("SEC-31 delivering an invitation (P3) logs neither the token, the link nor the address", async () => {
+    const logger = createMemoryLogger("worker");
+    const message = invitation(`carol-${crypto.randomUUID().slice(0, 8)}@example.test`);
+    const id = await enqueueEmail(db, keyring, message);
+    let calls = 0;
+    // The relay refuses once with an answer that quotes the recipient, as real SMTP servers do.
+    const flaky: Mailer = {
+      send: async email => {
+        calls += 1;
+        if (calls === 1) {
+          throw Object.assign(new Error(`450 4.2.0 <${email.to}>: mailbox busy, ${email.text}`), { responseCode: 450 });
+        }
+      },
+    };
+    const processor = processorWith(flaky, logger);
+    expect(await processor.runOnce()).toBe(true);
+    expect(await jobRow(id)).toMatchObject({ status: "available", lastErrorCode: "SMTP_TEMPORARY" });
+    await db
+      .update(jobs)
+      .set({ availableAt: new Date(Date.now() - 1000) })
+      .where(eq(jobs.id, id));
+    expect(await processor.runOnce()).toBe(true);
+    expect(await jobRow(id)).toMatchObject({ status: "completed", attempts: 2 });
+    const logs = JSON.stringify(logger.lines());
+    expect(logs).toContain("job.retry_scheduled");
+    expect(logs).toContain("job.completed");
+    const { acceptUrl } = message.variables;
+    for (const needle of [message.to, acceptUrl, acceptUrl.split("#token=")[1]!, "#token=", "mailbox busy"]) {
+      expect(logs.includes(needle), `worker logs contain ${needle}`).toBe(false);
+    }
+  });
+
   test("a job whose worker died is claimed again after the lock timeout", async () => {
     const id = await enqueueEmail(db, keyring, invitation());
     await db

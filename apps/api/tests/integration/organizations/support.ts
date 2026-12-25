@@ -11,7 +11,7 @@ import {
 } from "@neotamia/ntauth-database/test-support";
 import { fixtures, MINUTE, type TestClock, type TestHttpClient } from "@neotamia/ntauth-test-utils";
 import { eq, sql } from "drizzle-orm";
-import type { Runtime } from "@/runtime";
+import type { Runtime, RuntimeOverrides } from "@/runtime";
 import { createTestRuntime, createUserWithPassword, signIn } from "../../support/runtime";
 
 export interface L2Runtime {
@@ -20,9 +20,9 @@ export interface L2Runtime {
 }
 
 /** Runtime with a known DATA_ENCRYPTION_KEYS, so tests can open the outbox like the worker does. */
-export async function createL2Runtime(clock: TestClock): Promise<L2Runtime> {
+export async function createL2Runtime(clock: TestClock, overrides: RuntimeOverrides = {}): Promise<L2Runtime> {
   const keys = fixtures.keyEntry("v1");
-  const runtime = await createTestRuntime({ env: { DATA_ENCRYPTION_KEYS: keys }, overrides: { clock } });
+  const runtime = await createTestRuntime({ env: { DATA_ENCRYPTION_KEYS: keys }, overrides: { clock, ...overrides } });
   return { runtime, keyring: createKeyring(keys) };
 }
 
