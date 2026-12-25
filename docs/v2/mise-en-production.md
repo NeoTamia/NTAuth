@@ -41,9 +41,8 @@ Condition de sortie de `rewrite/v2` : tous les tickets ci-dessus livrés sauf NT
 1. Pull request `rewrite/v2` vers `dev` **(propriétaire)**, CI verte sur `dev` après fusion.
 2. Release Please ouvre la pull request de release sur `dev`. Le manifest est à `0.0.0` et
    `initial-version` vaut `0.1.0` : sans réglage, la première release sera `api-v0.1.0`,
-   `web-v0.1.0`, `worker-v0.1.0`, `elysia-auth-v0.1.0`, `permissions-v0.1.0`. Pour publier les
-   applications en `2.0.0`, ajouter `release-as` dans `release-please-config.json` avant cette
-   étape (décision 5.1).
+   `web-v0.1.0`, `worker-v0.1.0`, `elysia-auth-v0.1.0`, `permissions-v0.1.0`, ce que le
+   propriétaire a retenu (décision 5.1).
 3. Fusion de la release **(propriétaire)** : les tags `api-v*`, `web-v*`, `worker-v*` déclenchent
    `oci.yaml` (build, scan Trivy, SBOM, publication GHCR) ; les tags des packages déclenchent la
    publication npm de NTAUTH-131.
@@ -150,15 +149,21 @@ et un responsable. Les tickets d'origine sont entre parenthèses.
 - [ ] Fenêtre de mise en service, retour arrière décidé à l'avance (digests précédents ou arrêt de
       la stack ; aucune donnée v1 à restaurer).
 
-## 5. Décisions demandées au propriétaire
+## 5. Décisions du propriétaire
 
-1. **Numéro de la première release** : `0.1.0` par défaut (pré-majeure), ou `release-as: 2.0.0`
-   pour les applications (les packages restent en `0.1.0`).
-2. **Protection de `dev` et `main`** : checks requis et force push interdit.
-3. **Staging** : un VPS de staging distinct, ou le futur VPS de production avant son ouverture ;
-   tant qu'il n'existe pas, NTAUTH-125 et les preuves « depuis staging » de NTAUTH-109 à 115 restent
-   ouvertes.
-4. **Récepteur des alertes** : quel webhook (Discord, ntfy, autre) pour NTAUTH-142.
+Prises le 2026-12-25 :
+
+1. **Première release** : tout en `0.1.0` (comportement par défaut de Release Please, pas de
+   `release-as`).
+2. **Protection de `dev` et `main`** : checks `ci` requis et force push interdit, appliqués au
+   moment de la fusion vers `dev`.
+3. **Récepteur des alertes** : ntfy (NTAUTH-142).
+
+En attente :
+
+4. **Staging** : pas encore de VPS. NTAUTH-125 et les preuves « depuis staging » de NTAUTH-109 à 115
+   restent ouvertes ; en attendant, mesures locales derrière Nook.
+5. **Validation du plan** : pas encore lu par le propriétaire.
 
 ## 6. Fait sans attendre
 
