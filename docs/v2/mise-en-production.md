@@ -1,0 +1,167 @@
+# Plan de mise en production de NTAuth v2
+
+Rédigé le 2026-12-25 sur `rewrite/v2`. Rien de ce plan n'a été exécuté sur `dev`, `main` ou un
+serveur : chaque étape marquée **(propriétaire)** attend son accord.
+
+## 1. Ce qu'il reste avant `dev`
+
+### 1.1 Travail en cours sur `rewrite/v2`
+
+| Ticket                         | Sujet                                                                                        | État                |
+| ------------------------------ | -------------------------------------------------------------------------------------------- | ------------------- |
+| NTAUTH-139                     | type `App` allégé (TS7056), puis `413 PAYLOAD_TOO_LARGE`                                     | lot en cours        |
+| NTAUTH-128, 129, 134, 140      | rotation des secrets, audits de session, `503` sans PostgreSQL, tokens d'un client désactivé | lot en cours        |
+| NTAUTH-126, 127, 135, 136, 137 | matrice SEC-27, logs P3, suite navigateur, smoke et chaos en CI, badge                       | lot en cours        |
+| NTAUTH-130, 131, 133, 141      | restauration chronométrée, SBOM et signature, drizzle AOT, `environment`                     | lot en cours        |
+| NTAUTH-132, 138                | contrats du frontend, révocation du consentement                                             | après NTAUTH-139    |
+| NTAUTH-142                     | Prometheus et Alertmanager dans la Compose de production, webhook                            | à lancer            |
+| NTAUTH-125                     | charge SEC-16 sur le VPS cible                                                               | bloqué : pas de VPS |
+
+NTAUTH-124 (introspection RFC 7662) et NTAUTH-116 à 123 sont post-V1 : ils ne bloquent pas.
+
+Condition de sortie de `rewrite/v2` : tous les tickets ci-dessus livrés sauf NTAUTH-125, CI verte
+(`ci`, `oci` en pull request, `security`), `bun run check`, tests unitaires, d'intégration,
+`test:sec` et E2E verts, `apps/api/dist/app.d.ts` sous le budget fixé par NTAUTH-139.
+
+### 1.2 Nettoyage du dépôt avant la pull request **(propriétaire)**
+
+- `dev` est un ancêtre de `rewrite/v2` (99 commits d'avance, aucun de retard au 2026-12-25) : la
+  fusion se fait sans conflit, par une pull request `rewrite/v2` vers `dev`, en merge commit pour
+  garder l'historique des lots.
+- Pull request #9 (`release-please--branches--dev`) : release de la v1 jamais publiée, à fermer ;
+  Release Please la régénère depuis le nouveau `dev`.
+- Pull requests Renovate #11 à #20 (vers `dev`) : écrites contre les dépendances de la v1 ; les
+  fermer, Renovate les recrée contre la v2. #16 proposerait Better Auth 1.7.31, en dessous de la
+  1.7.32 épinglée par S0. #21 (vers `main`) suit la même règle.
+- `dev` et `main` n'ont aucune protection de branche : proposer au minimum les checks `ci` requis
+  et l'interdiction du force push (réglage du dépôt).
+
+## 2. De `dev` à `main` et première release
+
+1. Pull request `rewrite/v2` vers `dev` **(propriétaire)**, CI verte sur `dev` après fusion.
+2. Release Please ouvre la pull request de release sur `dev`. Le manifest est à `0.0.0` et
+   `initial-version` vaut `0.1.0` : sans réglage, la première release sera `api-v0.1.0`,
+   `web-v0.1.0`, `worker-v0.1.0`, `elysia-auth-v0.1.0`, `permissions-v0.1.0`. Pour publier les
+   applications en `2.0.0`, ajouter `release-as` dans `release-please-config.json` avant cette
+   étape (décision 5.1).
+3. Fusion de la release **(propriétaire)** : les tags `api-v*`, `web-v*`, `worker-v*` déclenchent
+   `oci.yaml` (build, scan Trivy, SBOM, publication GHCR) ; les tags des packages déclenchent la
+   publication npm de NTAUTH-131.
+4. Le workflow GitFlow de NeoTamia promeut la release vers `main`.
+5. Relever les digests publiés : ils vont dans `deploy/production.env` (déploiement par digest).
+
+## 3. Données de la v1
+
+**Aucune reprise.** Décision D6 de la spec, confirmée par le propriétaire le 2026-12-25 : aucun
+environnement v1 déployé ne porte de données à garder, et NTScout n'est branché sur aucun NTAuth en
+production.
+
+- Le volume local `ntauth_postgres-data` (base v1 de développement, 79 Mo) reste intact et
+  inutilisé : la Compose de développement de la v2 utilise `ntauth_postgres18-data`.
+- Aucun script de migration n'est donc écrit. Les schémas diffèrent de toute façon (tables OAuth
+  renommées par Better Auth `oauth-provider`, `oauth_client`, `oauth_refresh_token`, contextes
+  d'autorisation, journal Drizzle 1 au lieu des migrations `0000` à `0019`).
+- Garde-fou : la Compose de production v1 et celle de la v2 portent le même nom de projet
+  (`ntauth-production`) et le même volume (`postgres-data`). Le serveur de production doit être
+  neuf, ou ce volume absent : sur une base v1, la migration initiale de la v2 échouerait au
+  premier `CREATE TABLE` et l'API ne démarrerait pas (échec fermé, mais à éviter). Vérification
+  dans la checklist (4.1).
+
+### 3.1 Branchement de NTScout
+
+Pas de bascule depuis la v1 : c'est le premier branchement. Côté NTScout :
+
+| Réglage           | Valeur                                                                                               |
+| ----------------- | ---------------------------------------------------------------------------------------------------- |
+| issuer, discovery | `https://$NTAUTH_DOMAIN/api/auth`, `/.well-known/openid-configuration`                               |
+| client            | `ntscout`, public, sans secret, Authorization Code + PKCE S256                                       |
+| scopes            | `openid profile email offline_access ntscout:access`                                                 |
+| `resource`        | `urn:neotamia:service:ntscout` à l'autorisation et au refresh                                        |
+| redirect URIs     | exactes, posées par `cli/seed-ntscout.js` (`NTSCOUT_REDIRECT_URIS`, `..._POST_LOGOUT_...`)           |
+| déconnexion       | `oauth2/end-session` avec `id_token_hint` et une `post_logout_redirect_uri` enregistrée              |
+| API NTScout       | `@neotamia/elysia-auth` à la version publiée par NTAUTH-131, option `environment` posée (NTAUTH-141) |
+
+Ordre : staging NTAuth et NTScout, parcours P7 de bout en bout, puis production. NTScout n'a pas
+d'ancien fournisseur vers lequel revenir : sa mise en service suit le go de NTAuth, et son retour
+arrière est de rester fermé tant que NTAuth ne répond pas.
+
+## 4. Checklist de mise en production (NTAUTH-114)
+
+Chaque ligne demande une preuve (lien, sortie de commande, fichier de `docs/operations/evidence/`)
+et un responsable. Les tickets d'origine sont entre parenthèses.
+
+### 4.1 Serveur et réseau
+
+- [ ] VPS dédié, Docker et Compose à jour, aucun volume `ntauth-production_*` préexistant (3).
+- [ ] DNS de `$NTAUTH_DOMAIN` vers le VPS, ports 80 et 443 seuls ouverts ; SSH par clé uniquement.
+- [ ] Certificat ACME émis par Caddy (`CADDY_TLS` = email), HSTS présent, `Server` absent.
+- [ ] `/metrics`, `/health`, `/ready` en `404` depuis l'extérieur (SEC-33).
+
+### 4.2 Secrets (NTAUTH-128, `docs/operations/secret-rotation.md`)
+
+- [ ] `deploy/secrets/` en `0700`, un fichier par secret, aucun dans l'image, les logs ou Git.
+- [ ] Copie des secrets (`better_auth_secrets`, `data_encryption_keys`, mots de passe) et de la clé
+      GPG privée des sauvegardes dans un coffre hors du VPS.
+- [ ] `BETTER_AUTH_SECRET` (singulier) absent ; `SMTP_ALLOW_INSECURE` absent.
+- [ ] Rotation de `BETTER_AUTH_SECRETS` répétée une fois en staging, audit `auth.secret.rotated` lu.
+
+### 4.3 Images et chaîne d'approvisionnement (NTAUTH-109, 131)
+
+- [ ] Images publiées par tag de release, scan Trivy sans vulnérabilité haute non acceptée.
+- [ ] SBOM et signature vérifiés sur les digests déployés.
+- [ ] `deploy/production.env` ne référence que des digests.
+
+### 4.4 Déploiement et migrations (NTAUTH-110, 113)
+
+- [ ] `deploy/scripts/smoke-production.sh` vert sur le commit de la release (NTAUTH-136 en CI).
+- [ ] Sauvegarde avant migration ; migrations sous verrou consultatif, une seule instance API.
+- [ ] Retour arrière répété en staging : digests précédents, sans `down.sql`.
+- [ ] P1 : `bootstrap-admin`, enrôlement TOTP de l'administrateur (P2), `seed-ntscout`.
+- [ ] `openid-configuration` : issuer exact ; JWKS avec la première clé de signature.
+
+### 4.5 Sauvegardes et reprise (NTAUTH-112, 130)
+
+- [ ] `backup-postgres.sh` quotidien par timer systemd, rétention 30 jours, copie hors VPS.
+- [ ] Restauration chronométrée sous le RTO de 1 h, preuve datée.
+- [ ] Métrique `ntauth_backup_last_success_timestamp_seconds` et alerte associée.
+
+### 4.6 Supervision (NTAUTH-111, 142)
+
+- [ ] Prometheus et Alertmanager démarrés, cibles `api` et `worker` en `up`.
+- [ ] Récepteur webhook joignable ; une panne simulée produit une alerte reçue.
+- [ ] Journaux JSON conservés (rotation du driver Docker), `requestId` retrouvable.
+- [ ] Astreinte : qui reçoit les alertes, qui peut restaurer, qui peut réinitialiser un MFA.
+
+### 4.7 Charge et modes dégradés (NTAUTH-115, 125)
+
+- [ ] `bun run test:load` sur le VPS cible, seuils SEC-16 tenus, preuve versionnée (NTAUTH-125).
+- [ ] Pannes Redis, SMTP et PostgreSQL observées et reprises (`test:chaos`, NTAUTH-134, 136).
+
+### 4.8 Sécurité (NTAUTH-108)
+
+- [ ] Audit du 2026-12-25 : ses 18 correctifs présents dans la release ; réserves T15 et T16 traitées
+      (NTAUTH-140, 141) ou acceptées par écrit.
+- [ ] `test:sec` vert sur la release ; threat model à jour.
+- [ ] Parcours P7 en E2E contre le staging, NTScout réel.
+
+### 4.9 Go / no-go
+
+- [ ] Toutes les cases ci-dessus cochées ou une exception écrite par le propriétaire.
+- [ ] Fenêtre de mise en service, retour arrière décidé à l'avance (digests précédents ou arrêt de
+      la stack ; aucune donnée v1 à restaurer).
+
+## 5. Décisions demandées au propriétaire
+
+1. **Numéro de la première release** : `0.1.0` par défaut (pré-majeure), ou `release-as: 2.0.0`
+   pour les applications (les packages restent en `0.1.0`).
+2. **Protection de `dev` et `main`** : checks requis et force push interdit.
+3. **Staging** : un VPS de staging distinct, ou le futur VPS de production avant son ouverture ;
+   tant qu'il n'existe pas, NTAUTH-125 et les preuves « depuis staging » de NTAUTH-109 à 115 restent
+   ouvertes.
+4. **Récepteur des alertes** : quel webhook (Discord, ntfy, autre) pour NTAUTH-142.
+
+## 6. Fait sans attendre
+
+- Ce plan, le ticket NTAUTH-142.
+- Mesure de charge locale à travers la stack de production (Caddy, images, `NODE_ENV=production`)
+  derrière Nook, en attendant le VPS ; elle ne remplace pas NTAUTH-125.

@@ -264,3 +264,7 @@ runtime utilise le vérificateur réel de L4 et L4 lit les dépôts de L2 et L3 
 
 Faite le 2026-12-25 : voir [`integration.md`](./integration.md) (branchements, décisions, commandes de
 test dont la stack Nook en HTTPS, tickets ouverts) et [`docs/operations/`](../operations/README.md).
+
+## 9. Mise en production
+
+Plan, données de la v1 et checklist : [`mise-en-production.md`](./mise-en-production.md).
