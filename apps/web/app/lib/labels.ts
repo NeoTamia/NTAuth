@@ -51,6 +51,22 @@ export const MFA_STATE: Record<"not_enrolled" | "pending" | "verified", { label:
   verified: { label: "Activée", tone: "success" },
 };
 
+/** Templates of the outbox emails (`EmailJobSchema.template`); an unknown one shows as "Email". */
+const EMAIL_TEMPLATES: Record<string, string> = {
+  "email.invitation": "Invitation",
+  "email.password_reset": "Réinitialisation du mot de passe",
+  "email.mfa_changed": "Double authentification modifiée",
+  "email.mfa_reset": "Double authentification réinitialisée",
+};
+export function emailTemplateLabel(template: string): string {
+  return EMAIL_TEMPLATES[template] ?? "Email";
+}
+
+export const EMAIL_JOB_STATE: Record<"failed" | "retrying", { label: string; tone: Tone }> = {
+  failed: { label: "Abandonné", tone: "danger" },
+  retrying: { label: "Nouvel essai prévu", tone: "warning" },
+};
+
 /** What the application will be able to do, phrased for the person who consents. */
 export const SCOPE_LABELS: Record<OAuthScope, { title: string; detail: string }> = {
   openid: { title: "Vous identifier", detail: "Confirmer qui vous êtes avec votre compte NTAuth." },

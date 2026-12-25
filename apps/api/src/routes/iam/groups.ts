@@ -1,6 +1,7 @@
 // Organization groups and their members (spec 1.5, Org:admin). Membership changes invalidate the
 // member; deleting a group invalidates the whole organization (its attachments disappear).
 import {
+  ApiProblemSchema,
   CreateGroupSchema,
   CursorQuerySchema,
   GroupMemberPageSchema,
@@ -16,6 +17,7 @@ import {
   addGroupMember,
   createGroup,
   deleteGroup,
+  getGroup,
   groupOrganization,
   listGroupMembers,
   listGroups,
@@ -71,6 +73,23 @@ export function groupRoutes(deps: RouteDependencies) {
           createGroup(tx, actorOf(request, access), params.orgId, body)
         );
         set.status = 201;
+        return group;
+      }
+    )
+    .get(
+      "/groups/:groupId",
+      {
+        params: GroupParamsSchema,
+        // Only the 404 is documented: the group page shows "not found" on it (docs/v2/app-type.md).
+        response: { 200: GroupSchema, 404: ApiProblemSchema },
+        detail: routeAccess("Org:admin"),
+      },
+      async ({ request, params }) => {
+        // Same rights as the organization's group list. An unknown group and a group of an
+        // organization the caller is not in both answer 404, so existence does not leak.
+        await guards.requireSession(request);
+        const group = await scopeOrNotFound(getGroup(db, params.groupId));
+        await guards.requireOrgRole(request, group.organizationId, "admin");
         return group;
       }
     )

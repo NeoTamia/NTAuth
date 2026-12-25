@@ -60,6 +60,9 @@ générales sont dans [README.md](./README.md).
 - `Org:admin` via `requireOrgRole(..., "admin")` ; ressources désignées par ID (grant, groupe,
   policy, attachment) : session exigée, puis recherche de l'organisation (`404` si inconnue), puis
   contrôle du rôle (`404` hors organisation, `403` pour un `member`).
+- Lectures unitaires (NTAUTH-132) : `GET /groups/:groupId` suit la liste des groupes (`Org:admin`,
+  `404` pour un groupe inconnu comme pour un groupe d'une autre organisation, `403` pour un
+  `member`) ; `GET /services/:serviceKey` suit `GET /services` (toute session, `404` si inconnu).
 - `PATCH /services/:serviceKey` : le propriétaire renomme ; `ownerUserId` et `status` sont réservés
   au platform admin élevé, même s'il est aussi propriétaire (la désactivation coupe toutes les
   organisations).

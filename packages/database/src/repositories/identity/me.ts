@@ -23,7 +23,7 @@ export interface MeView {
     role: OrganizationRole;
     status: MembershipStatus;
   }[];
-  mfa: { state: MfaState; elevatedUntil: Date | null; lockedUntil: Date | null };
+  mfa: { state: MfaState; enrolledAt: Date | null; elevatedUntil: Date | null; lockedUntil: Date | null };
   serviceOwnerOf: string[];
 }
 
@@ -69,7 +69,7 @@ export async function getMe(
     ...identity,
     platformRoles: roles.map(row => row.role),
     memberships,
-    mfa: { state: mfa.state, elevatedUntil, lockedUntil: mfa.lockedUntil },
+    mfa: { state: mfa.state, enrolledAt: mfa.verifiedAt, elevatedUntil, lockedUntil: mfa.lockedUntil },
     serviceOwnerOf: owned.map(row => row.key),
   };
 }

@@ -55,6 +55,7 @@ beforeAll(async () => {
     { method: "DELETE", path: `/api/v1/service-grants/${grant.id}` },
     { method: "GET", path: `/api/v1/organizations/${acme.id}/groups` },
     { method: "POST", path: `/api/v1/organizations/${acme.id}/groups`, json: { name: "Intrus" } },
+    { method: "GET", path: `/api/v1/groups/${group.id}` },
     { method: "PATCH", path: `/api/v1/groups/${group.id}`, json: { name: "Intrus" } },
     { method: "DELETE", path: `/api/v1/groups/${group.id}` },
     { method: "GET", path: `/api/v1/groups/${group.id}/members` },

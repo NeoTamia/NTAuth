@@ -283,7 +283,7 @@ describe("GET and PATCH /me", () => {
           status: "suspended",
         },
       ],
-      mfa: { state: "not_enrolled", elevatedUntil: null, lockedUntil: null },
+      mfa: { state: "not_enrolled", enrolledAt: null, elevatedUntil: null, lockedUntil: null },
       serviceOwnerOf: [service.key],
     });
     expect(me.headers.get("cache-control")).toContain("no-store");

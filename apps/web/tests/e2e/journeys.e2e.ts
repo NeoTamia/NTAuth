@@ -128,6 +128,10 @@ test.describe("account", () => {
     await expect(page.getByText("Appareil confirmé")).toBeVisible();
     await expect(page.getByTestId("mfa-secret")).toHaveCount(0);
     await expect(page.getByText("Double authentification activée").first()).toBeVisible();
+    // NTAUTH-132: the verification date of the enrollment, read from /mfa/status and /me.
+    await expect(page.getByText(/Appareil enregistré le/)).toBeVisible();
+    await open(page, "/account/security");
+    await expect(page.getByText(/depuis le/)).toBeVisible();
   });
 });
 

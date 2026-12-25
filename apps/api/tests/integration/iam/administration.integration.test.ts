@@ -6,11 +6,13 @@ import {
   CatalogPageSchema,
   GroupMemberPageSchema,
   GroupPageSchema,
+  GroupSchema,
   PolicyPageSchema,
   PolicySchema,
   PolicyVersionPageSchema,
   ServiceGrantPageSchema,
   ServicePageSchema,
+  ServiceSchema,
   problemType,
 } from "@neotamia/ntauth-contracts";
 import { schema } from "@neotamia/ntauth-database";
@@ -21,7 +23,7 @@ import { Value } from "typebox/value";
 import type { Runtime } from "@/runtime";
 import { createTestAccessTokens } from "../../support/access-token";
 import { TEST_ISSUER } from "../../support/env";
-import { createTestRuntime } from "../../support/runtime";
+import { browser, createTestRuntime } from "../../support/runtime";
 import { DENY_DOCUMENT, READ_DOCUMENT, createIamWorld, type Client, type IamWorld } from "./world";
 
 let runtime: Runtime;
@@ -108,6 +110,21 @@ describe("services and catalogue", () => {
       "PRINCIPAL_INVALID"
     );
     expect((await clients.platformAdmin.post("/api/v1/services", body)).status).toBe(201);
+  });
+
+  test("NTAUTH-132 GET /services/:serviceKey: any session reads a service, like the list", async () => {
+    const { clients, people } = world;
+    const listed = ((await clients.alice.get("/api/v1/services")).body as { items: unknown[] }).items[0];
+    for (const client of [clients.alice, clients.globexOwner, clients.platformAdmin]) {
+      const read = await client.get("/api/v1/services/ntscout");
+      expect(read.status).toBe(200);
+      expect(Value.Check(ServiceSchema, read.body)).toBe(true);
+      expect(read.body).toEqual(listed);
+    }
+    expect(listed).toMatchObject({ key: "ntscout", owner: { userId: people.serviceOwner.id } });
+    expectProblem(await clients.alice.get("/api/v1/services/unknown"), 404, "NOT_FOUND");
+    expectProblem(await clients.alice.get("/api/v1/services/Not_A_Key"), 422, "VALIDATION_ERROR");
+    expectProblem(await browser(runtime).get("/api/v1/services/ntscout"), 401, "AUTHENTICATION_REQUIRED");
   });
 
   test("the owner renames and manages the catalogue; ownership and status stay with platform admins", async () => {
@@ -286,6 +303,35 @@ describe("groups", () => {
       removedMembers: 1,
     });
     expectProblem(await clients.admin.get(`/api/v1/groups/${group.id}/members`), 404, "NOT_FOUND");
+  });
+});
+
+describe("NTAUTH-132 reading one group", () => {
+  test("GET /groups/:groupId: Org:admin like the group list, 404 without existence leak", async () => {
+    const { clients, people, acme } = world;
+    const group = (await clients.admin.post(`/api/v1/organizations/${acme.id}/groups`, { name: "Auditeurs" })).body as {
+      id: string;
+    };
+    await clients.admin.request(`/api/v1/groups/${group.id}/members/${people.alice.id}`, { method: "PUT", json: {} });
+
+    for (const client of [clients.owner, clients.admin, clients.platformAdmin]) {
+      const read = await client.get(`/api/v1/groups/${group.id}`);
+      expect(read.status).toBe(200);
+      expect(Value.Check(GroupSchema, read.body)).toBe(true);
+      expect(read.body).toMatchObject({ id: group.id, organizationId: acme.id, name: "Auditeurs", memberCount: 1 });
+    }
+    // A plain member knows the organization: 403, like the list.
+    expectProblem(await clients.bob.get(`/api/v1/groups/${group.id}`), 403, "FORBIDDEN");
+    expectProblem(await clients.bob.get(`/api/v1/organizations/${acme.id}/groups`), 403, "FORBIDDEN");
+    // Another organization's owner and an unknown group get the same answer.
+    const foreign = await clients.globexOwner.get(`/api/v1/groups/${group.id}`);
+    const unknown = await clients.globexOwner.get(`/api/v1/groups/${crypto.randomUUID()}`);
+    expectProblem(foreign, 404, "NOT_FOUND");
+    expectProblem(unknown, 404, "NOT_FOUND");
+    const { requestId: _foreignId, ...foreignBody } = foreign.body as { requestId: string };
+    const { requestId: _unknownId, ...unknownBody } = unknown.body as { requestId: string };
+    expect(foreignBody).toEqual(unknownBody);
+    expectProblem(await clients.admin.get("/api/v1/groups/not-a-uuid"), 422, "VALIDATION_ERROR");
   });
 });
 

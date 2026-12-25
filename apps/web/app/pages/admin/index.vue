@@ -3,6 +3,7 @@
   // platform admin; the global client handles 428 (enrollment) and the step-up dialog.
   import { BookKey, Building2, Layers, ListChecks, ShieldCheck, Users } from "@lucide/vue";
   import { formatDate } from "~/lib/format";
+  import { EMAIL_JOB_STATE, emailTemplateLabel } from "~/lib/labels";
 
   definePageMeta({ layout: "admin", middleware: "auth" });
   useHead({ title: "Administration" });
@@ -20,7 +21,9 @@
         v1.users.get({ query: { platformRole: "platform_admin", status: "active", limit: 2 } })
       );
       const keys = await call(() => v1.oauth["signing-keys"].get());
-      return { admins: admins.items, keys: keys.items };
+      // Failed for good or waiting for another attempt; never the content of the message.
+      const emails = await call(() => v1["email-jobs"].get({ query: { limit: 5 } }));
+      return { admins: admins.items, keys: keys.items, emails: emails.items, moreEmails: emails.nextCursor !== null };
     },
     { server: false }
   );
@@ -39,7 +42,10 @@
       (keyAgeDays.value >= 80 || (nextRotation.value?.getTime() ?? Infinity) - Date.now() <= 10 * DAY)
   );
   const noKey = computed(() => Boolean(alerts.data.value) && !activeKey.value);
-  const hasAlert = computed(() => singleAdmin.value || rotationSoon.value || noKey.value);
+  const failedEmails = computed(() => alerts.data.value?.emails ?? []);
+  const hasAlert = computed(
+    () => singleAdmin.value || rotationSoon.value || noKey.value || failedEmails.value.length > 0
+  );
 
   const shortcuts = [
     { to: "/admin/users", label: "Utilisateurs", detail: "Statuts, sessions, rôles plateforme, MFA", icon: Users },
@@ -84,10 +90,21 @@
         <UiAlert v-if="noKey" tone="info" title="Aucune clé de signature active">
           Une clé sera générée à la première émission de jeton.
         </UiAlert>
+        <UiAlert v-if="failedEmails.length > 0" tone="warning" title="Envois d'email en échec">
+          Vérifiez la configuration SMTP et les journaux du worker. Le contenu des messages n'est jamais affiché.
+          <ul class="mt-2 grid gap-1.5" data-testid="email-failures">
+            <li v-for="job in failedEmails" :key="job.id" class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="font-medium">{{ emailTemplateLabel(job.template) }}</span>
+              <span v-if="job.recipient">à {{ job.recipient }}</span>
+              <UiBadge :tone="EMAIL_JOB_STATE[job.state].tone">{{ EMAIL_JOB_STATE[job.state].label }}</UiBadge>
+              <span>{{ job.attempts }} / {{ job.maxAttempts }} essais</span>
+              <code v-if="job.lastErrorCode" class="font-mono text-[0.75rem]">{{ job.lastErrorCode }}</code>
+              <AppRelativeTime :value="job.failedAt ?? job.createdAt" />
+            </li>
+          </ul>
+          <p v-if="alerts.data.value.moreEmails" class="mt-2">D'autres envois sont en échec.</p>
+        </UiAlert>
         <p v-if="!hasAlert" class="text-sm text-ink-muted">Aucune alerte.</p>
-        <p class="text-[0.8125rem] leading-5 text-ink-subtle">
-          Les envois d'email en échec ne sont pas encore exposés par l'API : surveillez les métriques du worker.
-        </p>
       </div>
     </AppSection>
 
