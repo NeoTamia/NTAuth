@@ -1,6 +1,7 @@
 // Helpers of the end-to-end suite against the real stack (root playwright.config.ts): users seeded
 // per project by apps/api/tests/support/e2e-seed.ts, the test RP, TOTP codes for the seeded admins.
 import { createHmac } from "node:crypto";
+import { AxeBuilder } from "@axe-core/playwright";
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
 export const PASSWORD = process.env.E2E_USER_PASSWORD ?? "";
@@ -12,7 +13,7 @@ export const ORGANIZATIONS = {
   beta: "0b6f3c2e-6a51-4d0e-9a54-000000000b02",
 } as const;
 
-export type Scenario = "p7" | "solo" | "none" | "refuse" | "back" | "revoke" | "offline" | "online";
+export type Scenario = "p7" | "solo" | "none" | "refuse" | "back" | "revoke" | "offline" | "online" | "keyboard";
 
 /** The seeded user of this scenario for the running project: no test reuses another's consent or grants. */
 export function userOf(scenario: Scenario | "admin", testInfo: TestInfo): string {
@@ -128,4 +129,25 @@ export async function emailedLink(to: string, pattern: RegExp, timeoutMs = 30_00
     await new Promise(resolve => setTimeout(resolve, 500));
   }
   throw new Error(`no email for ${to}`);
+}
+
+/** No serious or critical WCAG 2.2 AA violation on the current page (spec 5.7). */
+export async function expectAccessible(page: Page): Promise<void> {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  const blocking = results.violations.filter(
+    violation => violation.impact === "serious" || violation.impact === "critical"
+  );
+  expect(
+    blocking.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(" ")).join(", ")}`)
+  ).toEqual([]);
+}
+
+/** Answers the step-up dialog the page shows with the seeded admins' current TOTP code. */
+export async function stepUpHere(page: Page): Promise<void> {
+  const dialog = page.getByRole("dialog", { name: "Confirmer votre identité" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Code de vérification").fill(totp());
+  await expect(dialog).toBeHidden();
 }

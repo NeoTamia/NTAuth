@@ -1,8 +1,7 @@
 // In-memory adapter of the NTAuth API for the web tests (spec 6.3, L6): it answers the Eden client
 // and the Better Auth endpoints with contract-shaped data, RFC 9457 problems and the global
 // behaviours the pages rely on (401, 428, step-up, 429). Component tests call `handle()` through a
-// stubbed fetch; the browser tests serve the same handler with Bun (tests/support/fake-server.ts).
-// It is a stand-in until the integration phase (6.4) runs the browser tests against the real API.
+// stubbed fetch (tests/unit/helpers.ts); the browser tests run on the real API (tests/e2e).
 import {
   PROBLEMS,
   type AuditEvent,
@@ -1461,42 +1460,6 @@ export function createFakeApi(options: FakeApiOptions = {}) {
         service: { key: service },
       },
     });
-  });
-
-  // --- Test controls -------------------------------------------------------------------------
-  route("POST", "/__fake/reset", ({ body }) => {
-    world = createWorld((body.scenario as Scenario | undefined) ?? "default");
-    failures = [];
-    autoSessionUserId = typeof body.autoSessionUserId === "string" ? body.autoSessionUserId : options.autoSessionUserId;
-    return json({ ok: true });
-  });
-  route("POST", "/__fake/elevate", ({ body }) => {
-    for (const session of world.sessions) {
-      if (session.userId === body.userId) session.elevatedUntil = new Date(Date.now() + 10 * 60_000);
-    }
-    return json({ ok: true });
-  });
-  route("POST", "/__fake/fail", ({ body }) => {
-    failures.push({
-      method: String(body.method ?? "GET"),
-      path: String(body.path ?? ""),
-      status: Number(body.status ?? 500),
-      ...(typeof body.code === "string" ? { code: body.code as ProblemCode } : {}),
-      ...(typeof body.retryAfterSeconds === "number" ? { retryAfterSeconds: body.retryAfterSeconds } : {}),
-      times: Number(body.times ?? 1),
-    });
-    return json({ ok: true });
-  });
-  route("GET", "/rp/callback", ({ url }) => {
-    const rows = [...url.searchParams]
-      .map(([key, value]) => `<tr><th>${key}</th><td>${value.replace(/[<>&"]/g, "")}</td></tr>`)
-      .join("");
-    return new Response(
-      `<!doctype html><html lang="fr"><head><title>NTScout (RP de test)</title></head><body><h1>Retour vers NTScout</h1><table>${rows}</table></body></html>`,
-      {
-        headers: { "content-type": "text/html; charset=utf-8" },
-      }
-    );
   });
 
   function autoSession(userId: string): FakeSession {

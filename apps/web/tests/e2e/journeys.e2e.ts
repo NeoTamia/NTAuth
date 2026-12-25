@@ -1,8 +1,8 @@
-// The browser journeys of lot L6 (apps/web/tests/browser, in-memory adapter) replayed on the real
-// API with seeded data: P2 step-up and enrollment, P3 invitation through the real outbox, worker and
-// Mailpit, P4 recovery, P5 member management, P10 audit, the account screens and SEC-30 headers.
+// The browser journeys of lot L6 on the real API with seeded data: P2 step-up and enrollment, P3
+// invitation through the real outbox, worker and Mailpit, P4 recovery, P5 member management, P10
+// audit, the account screens and SEC-30 headers. The other screens are in screens.e2e.ts.
 import { expect, test, type Page } from "@playwright/test";
-import { emailedLink, open, PASSWORD, projectOrganization, signInHere, totp } from "./support";
+import { emailedLink, expectAccessible, open, PASSWORD, projectOrganization, signInHere, totp } from "./support";
 
 /** A user seeded for this project by e2e-seed.ts. */
 const emailOf = (who: string, project: string) => `${who}.${project}@e2e.test`;
@@ -146,11 +146,15 @@ test.describe("P2 platform administration", () => {
     await open(page, "/admin");
     const dialog = page.getByRole("dialog", { name: "Confirmer votre identité" });
     await expect(dialog).toBeVisible();
+    await expectAccessible(page);
     await dialog.getByLabel("Code de vérification").fill("000000");
     await expect(dialog.getByText("Code incorrect.")).toBeVisible();
     await dialog.getByLabel("Code de vérification").fill(totp());
     await expect(dialog).toBeHidden();
-    await expect(page.getByTestId("elevation-badge").filter({ visible: true })).toContainText("Mode administrateur");
+    // NTAUTH-137: counted from the elevation, not from the badge's last tick.
+    await expect(page.getByTestId("elevation-badge").filter({ visible: true })).toContainText(
+      "Mode administrateur : 10 min"
+    );
     await open(page, "/admin/users?q=owner");
     await expect(page.getByTestId("user-table")).toContainText("Olivia Owner");
   });
@@ -168,16 +172,20 @@ test.describe("P3, P5 and P10 in the project's organization", () => {
       emailOf("owner", testInfo.project.name),
       `/sign-in?redirect=/orgs/${organizationId}/invitations`
     );
-    await page.getByRole("button", { name: "Inviter" }).click();
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Inviter", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: /^Inviter dans/ });
+    // An owner may invite another owner.
     await expect(dialog.locator("#invite-role option")).toHaveText(["Membre", "Administrateur", "Propriétaire"]);
+    await expectAccessible(page);
     await dialog.getByLabel("Email").fill(invitee);
     await dialog.getByRole("button", { name: "Envoyer l'invitation" }).click();
     await expect(dialog).toBeHidden();
+    await expect(page.getByRole("status").filter({ hasText: `Invitation envoyée à ${invitee}.` })).toBeVisible();
     await expect(page.getByTestId("invitation-table")).toContainText(invitee);
 
     // An address that is already a member is refused at the field.
-    await page.getByRole("button", { name: "Inviter" }).click();
+    await page.getByRole("button", { name: "Inviter", exact: true }).click();
     await dialog.getByLabel("Email").fill(emailOf("member1", testInfo.project.name));
     await dialog.getByRole("button", { name: "Envoyer l'invitation" }).click();
     await expect(dialog.getByText(/déjà membre/)).toBeVisible();
@@ -189,18 +197,22 @@ test.describe("P3, P5 and P10 in the project's organization", () => {
     const other = await inviteeContext.newPage();
     await open(other, path);
     await expect(other.getByTestId("invitation-preview")).toContainText(`Orga ${testInfo.project.name}`);
+    await expect(other.getByTestId("invitation-preview")).toContainText("i***@e2e.test");
+    // The token leaves the address bar before any call (spec 5.1).
     expect(other.url()).not.toContain("token");
+    await expectAccessible(other);
     await other.getByLabel("Votre nom").fill("Léa Roux");
     await other.getByLabel("Mot de passe", { exact: true }).fill(PASSWORD);
     await other.getByLabel("Confirmer le mot de passe").fill(PASSWORD);
     await other.getByRole("button", { name: "Créer mon compte et rejoindre" }).click();
     await expect(other).toHaveURL(/\/sign-in\?invitation=accepted$/);
+    await expect(other.getByText("Invitation acceptée. Connectez-vous pour continuer.")).toBeVisible();
     await signInHere(other, invitee);
     await expect(other).toHaveURL(/\/account$/);
     await expect(other.getByText(`Orga ${testInfo.project.name}`).first()).toBeVisible();
 
     await open(other, path);
-    await expect(other.getByTestId("invitation-invalid")).toBeVisible();
+    await expect(other.getByTestId("invitation-invalid")).toContainText("Contactez la personne qui vous a invité");
     await inviteeContext.close();
   });
 
@@ -208,10 +220,12 @@ test.describe("P3, P5 and P10 in the project's organization", () => {
     const organizationId = projectOrganization(testInfo);
     await signInAs(page, emailOf("owner", testInfo.project.name), `/sign-in?redirect=/orgs/${organizationId}/members`);
     await expect(page.getByTestId("member-table")).toContainText("Bruno Membre");
+    await expectAccessible(page);
 
     await page.getByRole("button", { name: "Actions pour Bruno Membre" }).click();
     await page.getByRole("menuitem", { name: "Changer le rôle" }).click();
     const roleDialog = page.getByRole("dialog", { name: "Changer le rôle de Bruno Membre" });
+    await expect(roleDialog.locator("#member-role option")).toHaveText(["Membre", "Administrateur", "Propriétaire"]);
     await roleDialog.getByLabel("Rôle").selectOption("admin");
     await roleDialog.getByRole("button", { name: "Enregistrer" }).click();
     await expect(roleDialog).toBeHidden();
@@ -219,20 +233,32 @@ test.describe("P3, P5 and P10 in the project's organization", () => {
 
     await page.getByRole("button", { name: "Actions pour Bruno Membre" }).click();
     await page.getByRole("menuitem", { name: "Suspendre" }).click();
-    const suspend = page.getByRole("dialog", { name: /^Suspendre Bruno Membre/ });
+    // Suspension names the target and the organization.
+    const suspend = page.getByRole("dialog", { name: `Suspendre Bruno Membre dans Orga ${testInfo.project.name}` });
+    await expect(suspend).toContainText(`Plus aucun jeton ni policy effective pour Orga ${testInfo.project.name}`);
+    await expectAccessible(page);
     await suspend.getByRole("button", { name: "Suspendre" }).click();
     await expect(suspend).toBeHidden();
     await expect(row(page, "Bruno Membre")).toContainText("Suspendu");
 
     await page.getByRole("button", { name: "Actions pour Chloé Membre" }).click();
     await page.getByRole("menuitem", { name: /^Retirer/ }).click();
+    // Removal lists its consequences.
     const remove = page.getByRole("dialog", { name: /^Retirer Chloé Membre/ });
+    await expect(remove).toContainText("Ses accès aux services");
+    await expect(remove).toContainText("Les policies qui lui sont attachées directement sont détachées.");
+    await expect(remove).toContainText("La personne est retirée des groupes");
     await remove.getByRole("button", { name: "Retirer" }).click();
     await expect(remove).toBeHidden();
     // The real API keeps removed memberships for the history (L2): listed as removed.
     await expect(row(page, "Chloé Membre")).toContainText("Retiré");
     await page.reload();
+    await page.locator("html[data-hydrated]").waitFor({ state: "attached" });
     await expect(row(page, "Bruno Membre")).toContainText("Suspendu");
+
+    // Filters stay in the URL.
+    await page.getByLabel("Rôle").selectOption("member");
+    await expect(page).toHaveURL(/role=member/);
   });
 
   test("P10 the owner filters the organization audit, opens an event and exports NDJSON", async ({

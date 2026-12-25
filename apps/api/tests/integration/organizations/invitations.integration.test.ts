@@ -3,13 +3,18 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { decryptEmailPayload, schema } from "@neotamia/ntauth-database";
 import { hashInvitationToken } from "@neotamia/ntauth-database/repositories/organizations";
 import { insertTestMembership, resetDatabase } from "@neotamia/ntauth-database/test-support";
+import { createLogger } from "@neotamia/ntauth-observability";
 import { createTestClock, fixtures, HOUR, SECOND } from "@neotamia/ntauth-test-utils";
 import { eq, sql } from "drizzle-orm";
 import { browser } from "../../support/runtime";
 import { auditRows, createL2Runtime, membershipOf, organizationWith, platformAdmin, signedInUser } from "./support";
 
 const clock = createTestClock(new Date());
-const { runtime, keyring } = await createL2Runtime(clock);
+/** Every log line of the runtime, debug included, for the SEC-31 assertions; nothing is printed. */
+const capturedLogs: string[] = [];
+const { runtime, keyring } = await createL2Runtime(clock, {
+  logger: createLogger("api", { sink: line => capturedLogs.push(line), minLevel: "debug" }),
+});
 const db = runtime.connection.db;
 
 afterAll(async () => {
@@ -95,6 +100,48 @@ describe("P3 invitation and activation", () => {
     });
     expect(acceptedEvent?.requestId).toBe(accepted.headers.get("x-request-id") ?? "");
     expect(acceptedEvent?.metadata).toMatchObject({ role: "member", accountCreated: true });
+  });
+
+  test("SEC-31 the logs of P3 hold neither the token, the link, the email nor the password", async () => {
+    // Better Auth writes its own messages to the console: capture them with the runtime's logger.
+    const consoleLines: string[] = [];
+    const methods = ["debug", "info", "log", "warn", "error"] as const;
+    const originals = methods.map(method => console[method]);
+    for (const method of methods) {
+      console[method] = (...values: unknown[]) => void consoleLines.push(values.map(String).join(" "));
+    }
+    capturedLogs.length = 0;
+    const email = fixtures.email("carol");
+    const password = fixtures.password();
+    let secrets: string[];
+    try {
+      const { organization, members } = await organizationWith(runtime, ["owner"]);
+      expect((await invite(members[0]!.client, organization.id, email.toUpperCase())).status).toBe(201);
+      const { token, acceptUrl } = await tokenFromOutbox();
+      secrets = [token, acceptUrl, email, email.toUpperCase(), password];
+      const visitor = browser(runtime);
+      expect((await visitor.post("/api/v1/invitations/preview", { token })).status).toBe(200);
+      // A refused attempt logs too: a wrong token, then the right one without the password it needs.
+      const unknown = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+      expect((await visitor.post("/api/v1/invitations/preview", { token: unknown })).status).toBeGreaterThanOrEqual(
+        400
+      );
+      expect((await visitor.post("/api/v1/invitations/accept", { token })).status).toBe(422);
+      const accepted = await visitor.post("/api/v1/invitations/accept", { token, name: "Carol", password });
+      expect(accepted.status).toBe(200);
+      expect((await visitor.post("/api/auth/sign-in/email", { email, password: `${password}x` })).status).toBe(401);
+      expect((await visitor.post("/api/auth/sign-in/email", { email, password })).status).toBe(200);
+    } finally {
+      methods.forEach((method, index) => (console[method] = originals[index]!));
+    }
+    const logs = [...capturedLogs, ...consoleLines].join("\n");
+    // The capture is not empty: every request of the journey left its line.
+    expect(logs).toContain('"route":"/api/v1/invitations/accept"');
+    for (const needle of [...secrets, "#token=", "token="]) {
+      expect(logs.includes(needle), `log capture contains ${needle === password ? "the password" : needle}`).toBe(
+        false
+      );
+    }
   });
 
   test("SEC-11 the outbox job and the audit hold neither the token, the link nor the email", async () => {

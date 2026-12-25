@@ -110,7 +110,8 @@ export function oauthRoutes(deps: RouteDependencies) {
       {
         body: AuthorizationContextRequestSchema,
         response: { 200: AuthorizationContextSchema },
-        detail: routeAccess("Session"),
+        // Reads what the consent page shows: nothing changes, so nothing is audited.
+        detail: { ...routeAccess("Session"), "x-ntauth-audit": "none" },
       },
       async ({ body, request }) => {
         const actor = await deps.guards.requireSession(request);

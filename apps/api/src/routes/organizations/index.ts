@@ -206,7 +206,12 @@ export function organizationRoutes(deps: RouteDependencies) {
       // Public: the token travels in the body (taken from the link's fragment), never in a URL.
       .post(
         "/invitations/preview",
-        { body: InvitationTokenSchema, response: InvitationPreviewSchema, detail: routeAccess("Public") },
+        {
+          body: InvitationTokenSchema,
+          response: InvitationPreviewSchema,
+          // Reads the invitation behind the token: nothing changes, so nothing is audited.
+          detail: { ...routeAccess("Public"), "x-ntauth-audit": "none" },
+        },
         async ({ body }) => previewInvitation(db, body.token, clock.now())
       )
       .post(

@@ -89,12 +89,12 @@ identifiants, aucun autre schéma ; comparaison exacte à l'autorisation (décis
 
 | Commande                              | Contenu                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bun run test:integration`            | + SEC-02 et SEC-19 sur le vrai flux (L5), P5 retrait réel, SEC-25 limites d'invitation, SEC-27 sign-in, verrous et refus des gardes, SEC-35 bootstrap                                                                                                                                                     |
-| `bun run test:chaos`                  | SEC-28 réel : Redis arrêté puis `docker restart`, PostgreSQL arrêté (garde de session en `503 NOT_READY`) ; projet Compose `ntauth-chaos` dédié, supprimé à la fin                                                                                                                                        |
-| `bun run test:e2e`                    | API, build de production du web, worker, resource server de L5, RP NTScout HTTPS : P7 complet et variantes (SEC-08), rejeux (SEC-21), SEC-22, P7 étape 10, SEC-07, SEC-30, et les parcours de L6 sur données réelles (P2, P3 avec le vrai email via Mailpit, P4, P5, P10, compte, MFA), desktop et mobile |
+| `bun run test:integration`            | + SEC-02 et SEC-19 sur le vrai flux (L5), P5 retrait réel, SEC-25 limites d'invitation, SEC-27 sign-in, verrous, refus des gardes et matrice de toutes les mutations du registre, SEC-31 logs de P3 (API et worker), SEC-35 bootstrap                                                                     |
+| `bun run test:chaos`                  | SEC-28 réel : Redis arrêté puis `docker restart`, PostgreSQL arrêté (garde de session en `503 NOT_READY`) ; projet Compose `ntauth-chaos` dédié, supprimé à la fin ; job manuel `resilience`                                                                                                              |
+| `bun run test:e2e`                    | API, build de production du web, worker, resource server de L5, RP NTScout HTTPS : P7 et ses variantes (SEC-08), SEC-21, SEC-22, P7 étape 10, SEC-07, SEC-30, et toute la suite navigateur de L6 sur données réelles (P2, P3 et P4 par Mailpit, P5, P10, compte, MFA, administration), desktop et mobile. |
 | `bun run test:load`                   | SEC-16 ; preuve `docs/operations/evidence/2026-12-25-load-local.md` ; job manuel `load-smoke`                                                                                                                                                                                                             |
-| `deploy/scripts/smoke-production.sh`  | SEC-33 : images construites, Compose de production, P1 en conteneur, routage public                                                                                                                                                                                                                       |
-| `cd apps/web && bunx playwright test` | suite de L6 sur l'adaptateur en mémoire (inchangée, verte)                                                                                                                                                                                                                                                |
+| `deploy/scripts/smoke-production.sh`  | SEC-33 : images construites, Compose de production, P1 en conteneur, routage public ; job manuel `resilience`                                                                                                                                                                                             |
+| `cd apps/web && bunx playwright test` | retirée : la suite de L6 tourne sur la vraie API dans `test:e2e` (NTAUTH-135)                                                                                                                                                                                                                             |
 
 `test:e2e` écoute sur 58100 (web), 58180 et 58181 (API, worker), 58190 (resource server) et 58143
 (RP). Pour lancer la suite depuis plusieurs worktrees en même temps, `E2E_PORT_OFFSET=<n>` décale
@@ -119,9 +119,20 @@ NODE_EXTRA_CA_CERTS=/tmp/caddy-ca.pem NTAUTH_ISSUER=https://web.ntauth.localhost
 NODE_EXTRA_CA_CERTS=/tmp/caddy-ca.pem bun --env-file=<e2e.env> playwright test -c playwright.nook.config.ts
 ```
 
+Le seed vide la base et chaque passage consomme ses données (comptes supprimés, accès révoqués,
+clés tournées) : relancer le seed, puis l'API, avant chaque passage. Avec plusieurs worktrees, le mode
+worktree de Nook (`nook run --worktree=<label> --runner -- …`) préfixe les hôtes (`web.<label>.ntauth.localhost`,
+`<label>.ntscout.ntauth.localhost` pour une config à une app) : les reporter dans `nook.local.toml`
+(origines de l'API et du web), `E2E_RP_ORIGIN` et `E2E_WEB_ORIGIN`.
+
 Résultat le 2026-12-25 : 46 tests verts, 6 ignorés (en-têtes SEC-30 : la CSP à nonce n'existe qu'en
 build de production, vérifiée par `test:e2e`), limites de débit actives. Arrêt :
 `nook stop <hostname>` pour chaque hôte, puis la session `bun run dev`.
+
+Après le portage de la suite de L6 (NTAUTH-135), le 2026-12-25 : 83 tests verts, 9 ignorés (les six
+en-têtes SEC-30, les deux parcours clavier en mobile, la navigation mobile en desktop). Sous forte
+charge, Nuxt en mode dev peut dépasser 60 s avant l'hydratation, et Chromium coupe les requêtes en
+cours (`ERR_NETWORK_CHANGED`) quand des réseaux Docker apparaissent : ces tests passent en relance.
 
 ## 5. Tickets ouverts
 
