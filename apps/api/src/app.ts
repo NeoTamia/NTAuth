@@ -10,6 +10,7 @@ import { CORE_AUTH_PATHS, createAuthPathMatcher, type AuthPathRule } from "./aut
 import { checkCsrf } from "./http/csrf";
 import { problemFromError, problemOf } from "./http/problem";
 import { beginRequest, requestContext, requestIdOf } from "./http/request-context";
+import { isCanonicalPath, requestPath } from "./http/request-path";
 import { oauthCorsHeaders, securityHeaders } from "./http/security-headers";
 import { createRoutes, type RouteDependencies } from "./routes/registry";
 import { resolveClientIp, type Cidr } from "./security/client-ip";
@@ -92,14 +93,18 @@ export function createApp(deps: AppDependencies) {
     : new Elysia({ name: "ntauth.openapi.disabled" });
 
   return (
-    new Elysia({ name: "ntauth.api" })
+    // `strictPath`: `/x/` is not `/x` (V2-01). Without it the router answers a trailing slash with
+    // the handler of the canonical path, while the rules below compare the exact path.
+    new Elysia({ name: "ntauth.api", strictPath: true })
       .onRequest(async ({ request, set, server }) => {
-        const pathname = new URL(request.url).pathname;
+        const pathname = requestPath(request);
         const peer = deps.peerAddress?.(request) ?? server?.requestIP(request)?.address;
         const ip = resolveClientIp(peer, request.headers.get("x-forwarded-for"), deps.trustedProxies);
         const { requestId } = beginRequest(request, ip);
         set.headers["x-request-id"] = requestId;
         Object.assign(set.headers, securityHeaders(pathname));
+        // V2-01: a second spelling of a route would skip the CSRF guard or a rate limit.
+        if (!isCanonicalPath(pathname)) return problemOf(requestId, "NOT_FOUND");
 
         const cors = oauthCorsHeaders(pathname, request.headers.get("origin"), corsOrigins);
         if (cors) Object.assign(set.headers, cors);
@@ -135,7 +140,7 @@ export function createApp(deps: AppDependencies) {
         const context = requestContext(request);
         const status =
           responseValue instanceof Response ? responseValue.status : typeof set.status === "number" ? set.status : 200;
-        const route = normalizeRoute(new URL(request.url).pathname);
+        const route = normalizeRoute(requestPath(request));
         const durationSeconds = (performance.now() - (context?.startedAt ?? performance.now())) / 1000;
         deps.metrics.increment("ntauth_http_requests_total", "Completed API requests", {
           method: request.method,
@@ -170,7 +175,7 @@ export function createApp(deps: AppDependencies) {
         () => new Response(deps.metrics.render(), { headers: { "content-type": "text/plain; version=0.0.4" } })
       )
       .all("/api/auth/*", ({ request }) => {
-        const path = new URL(request.url).pathname.slice("/api/auth".length);
+        const path = requestPath(request).slice("/api/auth".length);
         if (!isAuthPathAllowed(request.method, path)) return problemOf(requestIdOf(request), "NOT_FOUND");
         return deps.auth.handler(request);
       })
