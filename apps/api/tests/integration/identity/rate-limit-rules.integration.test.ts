@@ -174,3 +174,53 @@ describe("SEC-28 and SEC-32 sign-in limits", () => {
     expect(statuses[10]).toBe(429);
   });
 });
+
+describe("SEC-25 invitation limits", () => {
+  const invitationBody = (token: string, extra: Record<string, string> = {}) => ({
+    method: "POST",
+    headers: { "content-type": "application/json", origin: TEST_ORIGIN },
+    body: JSON.stringify({ token, ...extra }),
+  });
+
+  test("SEC-25 the same invitation token is limited per token hash: 5 accepts and 20 previews", async () => {
+    const token = fixtures.opaqueToken();
+    const accepts: number[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      accepts.push(
+        await send(
+          harness.runtime,
+          "/api/v1/invitations/accept",
+          invitationBody(token, { name: "Eve", password: "x".repeat(16) })
+        )
+      );
+    }
+    expect(accepts.slice(0, 5).every(status => status !== 429)).toBe(true);
+    expect(accepts[5]).toBe(429);
+    // Another token from the same IP is not affected by the first token's bucket.
+    expect(await send(harness.runtime, "/api/v1/invitations/accept", invitationBody(fixtures.opaqueToken()))).not.toBe(
+      429
+    );
+
+    harness.newPeer();
+    const previewToken = fixtures.opaqueToken();
+    const previews: number[] = [];
+    for (let index = 0; index < 21; index += 1) {
+      harness.newPeer();
+      previews.push(await send(harness.runtime, "/api/v1/invitations/preview", invitationBody(previewToken)));
+    }
+    expect(previews.slice(0, 20).every(status => status !== 429)).toBe(true);
+    expect(previews[20]).toBe(429);
+  });
+
+  test("SEC-25 31 invitation requests from one IP with different tokens: the 31st is limited", async () => {
+    const statuses: number[] = [];
+    for (let index = 0; index < 31; index += 1) {
+      statuses.push(await send(harness.runtime, "/api/v1/invitations/preview", invitationBody(fixtures.opaqueToken())));
+    }
+    expect(statuses.slice(0, 30).every(status => status !== 429)).toBe(true);
+    expect(statuses[30]).toBe(429);
+    const keys = (await harness.runtime.redis.send("KEYS", ["ntauth:rl:invitation*"])) as string[];
+    expect(keys.length).toBeGreaterThan(0);
+    for (const key of keys) expect(key).toMatch(/^ntauth:rl:invitation_[a-z]+:[0-9a-f]{64}$/);
+  });
+});
