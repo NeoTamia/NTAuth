@@ -1,6 +1,14 @@
 // Owned by lot L4 after the socle (spec 3.1).
 import { Type, type Static, type StaticDecode } from "typebox";
-import { DateTimeSchema, DisplayNameSchema, ServiceKeySchema, SlugSchema, UserIdSchema, UuidSchema } from "./common";
+import {
+  DateTimeSchema,
+  DisplayNameSchema,
+  PageOf,
+  ServiceKeySchema,
+  SlugSchema,
+  UserIdSchema,
+  UuidSchema,
+} from "./common";
 import { OrganizationRoleSchema } from "./enums";
 
 export const OAuthScopeSchema = Type.Union([
@@ -141,6 +149,18 @@ export const RotatedSigningKeySchema = Type.Object(
   {
     previousKid: Type.Union([Type.String({ maxLength: 128 }), Type.Null()]),
     currentKid: Type.String({ maxLength: 128 }),
+  },
+  { additionalProperties: false }
+);
+
+/** Additive (L4): collections and creation answers of the administration endpoints. */
+export const OAuthClientPageSchema = PageOf(OAuthClientSchema);
+export const SigningKeyPageSchema = PageOf(SigningKeySchema);
+/** Creation answer: the secret of a confidential client is shown here once, never again. */
+export const CreatedOAuthClientSchema = Type.Object(
+  {
+    client: OAuthClientSchema,
+    clientSecret: Type.Union([Type.String({ pattern: "^ntauth_client_", maxLength: 256 }), Type.Null()]),
   },
   { additionalProperties: false }
 );
