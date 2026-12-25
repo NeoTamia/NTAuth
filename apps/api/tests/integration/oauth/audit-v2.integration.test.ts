@@ -15,6 +15,7 @@ import {
   formPost,
   prepareOAuthWorld,
   REDIRECT_URI,
+  auditActions,
   refresh,
   runAuthorization,
   setUserStatus,
@@ -191,5 +192,41 @@ describe("V2-12 disabling a client", () => {
     // The family is gone for good. (A session-bound access token is checked against the client
     // again, so it lives on for what is left of its 15 minutes.)
     expect((await refresh(backend(runtime), tokens.refresh_token)).body.error).toBe("invalid_grant");
+  });
+});
+
+describe("V2-14 client bytes in audit events", () => {
+  const count = async (action: string) => (await auditActions(runtime)).filter(name => name === action).length;
+
+  test("SEC-27 V2-14 a NUL in token_type_hint does not cost the revocation its audit event", async () => {
+    const flow = await runAuthorization(browser(runtime), fixture.alice, { select: fixture.acme.id });
+    const tokens = (await exchangeCode(backend(runtime), flow)).body;
+    const before = await count("oauth.token.revoked");
+    const revoked = await formPost(backend(runtime), "/api/auth/oauth2/revoke", {
+      client_id: "ntscout",
+      token: tokens.refresh_token,
+      token_type_hint: "refresh_token\u0000",
+    });
+    expect(revoked.status).toBe(200);
+    expect((await refresh(backend(runtime), tokens.refresh_token)).body.error).toBe("invalid_grant");
+    expect(await count("oauth.token.revoked")).toBe(before + 1);
+    const [event] = await runtime.connection.db
+      .select({ metadata: schema.auditEvents.metadata })
+      .from(schema.auditEvents)
+      .where(eq(schema.auditEvents.action, "oauth.token.revoked"));
+    expect(event?.metadata).toEqual({ tokenType: "unknown" });
+  });
+
+  test("SEC-27 V2-14 a NUL or a lone surrogate in prompt does not cost the denied authorize its event", async () => {
+    for (const prompt of ["bogus\u0000", "bogus\uD800"]) {
+      const before = await count("oauth.authorize");
+      await runAuthorization(browser(runtime), fixture.alice, { organizationId: fixture.acme.id, prompt }).catch(
+        () => undefined
+      );
+      expect({ prompt: JSON.stringify(prompt), written: (await count("oauth.authorize")) - before }).toEqual({
+        prompt: JSON.stringify(prompt),
+        written: 1,
+      });
+    }
   });
 });

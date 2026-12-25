@@ -112,6 +112,11 @@ function requestClientId(context: { body?: unknown; headers?: Headers }): string
   return basic ?? fromBody;
 }
 
+function tokenTypeHint(hint: string | undefined): "access_token" | "refresh_token" | "unknown" {
+  if (hint === undefined) return "refresh_token";
+  return hint === "access_token" || hint === "refresh_token" ? hint : "unknown";
+}
+
 function bodyOf(context: { body?: unknown }): Record<string, unknown> {
   return context.body && typeof context.body === "object" ? (context.body as Record<string, unknown>) : {};
 }
@@ -513,7 +518,8 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
                 ...base,
                 action: "oauth.token.revoked",
                 outcome: "success",
-                metadata: { tokenType: stringField(body, "token_type_hint") ?? "refresh_token" },
+                // Only a known hint is recorded (V2-14): the value comes from the client.
+                metadata: { tokenType: tokenTypeHint(stringField(body, "token_type_hint")) },
               });
               return;
             }

@@ -42,8 +42,14 @@ const RESOURCE_TYPE = /^[a-z][a-z0-9_.-]{0,63}$/;
 // The metadata column check allows 4 096 bytes; stay well below whatever the values contain.
 const MAX_METADATA_JSON = 3_000;
 
+/**
+ * Bounded and storable: PostgreSQL refuses `\u0000` in text and jsonb, and a lone surrogate (also
+ * left by the cut) in jsonb, so a client-supplied value would otherwise make the audit insert fail
+ * (V2-14).
+ */
 function boundString(value: string, length: number): string {
-  return value.length > length ? value.slice(0, length) : value;
+  const storable = value.replaceAll("\u0000", "");
+  return (storable.length > length ? storable.slice(0, length) : storable).toWellFormed();
 }
 
 /**
