@@ -2,7 +2,8 @@
 # deploy/scripts/smoke-production.sh): images built locally, Caddy's internal CA, the proxy on
 # 127.0.0.1 only, throwaway secrets from SMOKE_SECRETS_DIR and the shared Mailpit for the worker.
 # The worker runs in production mode, so it requires STARTTLS and does not deliver to the plain
-# Mailpit: the smoke test only checks that it starts and reports ready.
+# Mailpit: the smoke test only checks that it starts and reports ready. The ntfy secrets point to an
+# unreachable topic (deploy/smoke/compose.alerting.yaml adds a real one).
 services:
   api:
     image: ntauth-api:smoke
@@ -33,3 +34,7 @@ secrets:
     file: ${SMOKE_SECRETS_DIR}/data_encryption_keys
   smtp_password:
     file: ${SMOKE_SECRETS_DIR}/smtp_password
+  ntfy_url:
+    file: ${SMOKE_SECRETS_DIR}/ntfy_url
+  ntfy_token:
+    file: ${SMOKE_SECRETS_DIR}/ntfy_token

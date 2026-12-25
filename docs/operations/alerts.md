@@ -1,24 +1,65 @@
 # Alertes et premiers gestes
 
-Règles : `deploy/observability/alerts.yml` (Prometheus sur le réseau Compose `data`, configuration
-`deploy/observability/prometheus.yml`). Les métriques ne sont jamais exposées par le proxy public
-(SEC-33). Les journaux sont du JSON à événements nommés, corrélés par `requestId` (également dans
-l'en-tête `x-request-id` et dans chaque problème RFC 9457).
+Règles : `deploy/observability/alerts.yml`, évaluées par le Prometheus de `compose.production.yaml`
+(configuration `deploy/observability/prometheus.yml`), envoyées par son Alertmanager
+(`deploy/observability/alertmanager.yml`) vers ntfy. Prometheus, Alertmanager et le node exporter
+sont sur le réseau interne `data`, sans port publié ni route Caddy : les métriques ne sont jamais
+exposées par le proxy public (SEC-33). Les journaux sont du JSON à événements nommés, corrélés par
+`requestId` (également dans l'en-tête `x-request-id` et dans chaque problème RFC 9457).
+
+## Notifications
+
+Récepteur : un topic ntfy (décision du 2026-12-25). Alertmanager 0.35 n'a pas d'intégration ntfy :
+il poste son webhook standard (`webhook_configs`) sur l'URL du topic, avec l'en-tête
+`X-Template: alertmanager`, et ntfy (2.39) le met en forme avec son template intégré. Sur le
+téléphone :
+
+- titre `🚨 Alert: <nom de l'alerte>`, puis `✅ Resolved: <nom>` au retour à la normale
+  (`send_resolved`) ;
+- corps : état, sévérité, résumé (`summary`), instance et heure de début de chaque alerte du groupe
+  (8 au plus, ntfy refuse les messages de plus de 4 Kio) ;
+- priorité ntfy `high` pour les alertes `critical` (le téléphone sonne), normale pour `warning` ;
+  tag `ntauth`.
+
+Une notification par nom d'alerte (`group_by: [alertname]`), envoyée 30 s après le déclenchement,
+puis toutes les 4 h tant que l'alerte dure ; la résolution part au tour suivant du groupe (5 min au
+plus). L'URL du topic et le jeton d'accès sont les secrets Compose `ntfy_url` et `ntfy_token`, lus
+par Alertmanager dans `/run/secrets/` à chaque envoi : ils n'apparaissent ni dans la configuration,
+ni dans la Compose, ni dans les journaux. Leur création est décrite dans
+[`deploy/README.md`](../../deploy/README.md#premier-déploiement).
+
+Un envoi en échec est réessayé jusqu'au tour suivant du groupe, puis journalisé par Alertmanager
+(`Notify for alerts failed`) et compté dans `alertmanager_notifications_failed_total`. Personne
+n'est prévenu si Alertmanager lui-même, ou l'hôte, tombe : voir les décisions ouvertes de
+NTAUTH-142 (veille externe).
+
+Exercice local de bout en bout : `deploy/scripts/alerting-drill.sh` (ntfy jetable en HTTPS, API
+arrêtée, métrique de sauvegarde absente puis trop vieille, chaque alerte reçue puis résolue).
+Preuve : [`evidence/2026-12-25-alerting-local.md`](evidence/2026-12-25-alerting-local.md).
 
 ## Validation des règles
 
 Les règles et leurs tests unitaires (`deploy/observability/alerts.test.yml`) se vérifient avec
-`promtool`, dans l'image Prometheus (job CI `operations`) :
+`promtool`, dans l'image Prometheus de la Compose (job CI `operations`, qui vérifie aussi
+`alertmanager.yml` et ses routes avec `amtool`) :
 
 ```sh
 promtool() {
   docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" \
-    prom/prometheus:v3.7.3@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038 "$@"
+    prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9 "$@"
 }
 promtool check config /etc/prometheus/prometheus.yml
 promtool check rules /etc/prometheus/alerts.yml
 promtool test rules /etc/prometheus/alerts.test.yml
+docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/etc/alertmanager:ro" \
+  prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36 \
+  check-config /etc/alertmanager/alertmanager.yml
 ```
+
+En production, l'état courant se lit depuis l'hôte sans rien publier :
+`$compose exec prometheus wget -qO- http://localhost:9090/api/v1/alerts` (alertes) ou
+`.../api/v1/targets` (cibles `up`), `$compose exec alertmanager amtool alert query
+--alertmanager.url=http://localhost:9093` (alertes reçues, silences).
 
 ## API indisponible
 
@@ -68,7 +109,7 @@ trafic est légitime.
 
 `NTAuthBackupMissing` : aucune sauvegarde réussie depuis 26 h, ou métrique
 `ntauth_backup_last_success_timestamp_seconds` absente (timer non installé, `BACKUP_METRICS_FILE`
-non défini, node exporter non collecté). `systemctl status ntauth-backup.timer`, puis
+non défini ou hors de `NODE_EXPORTER_TEXTFILE_DIR`, service `node-exporter` arrêté). `systemctl status ntauth-backup.timer`, puis
 `journalctl -u ntauth-backup.service` : une erreur de `pg_dump`, de GPG (clé publique absente du
 trousseau) ou de disque plein arrête le service avant la purge. Relancer avec
 `systemctl start ntauth-backup.service` une fois corrigé. Voir `backups.md`.

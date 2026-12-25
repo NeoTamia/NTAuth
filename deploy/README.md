@@ -13,17 +13,25 @@ avant usage (`docs/operations/releases.md`).
 
 ## Topologie de production (`compose.production.yaml`)
 
-| Service             | Réseaux                                            | Rôle                                                       |
-| ------------------- | -------------------------------------------------- | ---------------------------------------------------------- |
-| `proxy` (Caddy)     | `edge` (adresse fixe `10.89.0.2`), ports 80 et 443 | seule entrée publique, TLS, routage SEC-33                 |
-| `web` (Nuxt)        | `edge`                                             | pages, appelle l'API en interne pour le rendu serveur      |
-| `api`               | `edge`, `data`                                     | `/api/*`, `/.well-known/*` ; migrations au démarrage       |
-| `worker`            | `data`, `egress`                                   | outbox email, purges, rechiffrement                        |
-| `postgres`, `redis` | `data` (interne, sans accès extérieur)             | données ; Redis sans persistance, protégé par mot de passe |
+| Service             | Réseaux                                            | Rôle                                                        |
+| ------------------- | -------------------------------------------------- | ----------------------------------------------------------- |
+| `proxy` (Caddy)     | `edge` (adresse fixe `10.89.0.2`), ports 80 et 443 | seule entrée publique, TLS, routage SEC-33                  |
+| `web` (Nuxt)        | `edge`                                             | pages, appelle l'API en interne pour le rendu serveur       |
+| `api`               | `edge`, `data`                                     | `/api/*`, `/.well-known/*` ; migrations au démarrage        |
+| `worker`            | `data`, `egress`                                   | outbox email, purges, rechiffrement                         |
+| `postgres`, `redis` | `data` (interne, sans accès extérieur)             | données ; Redis sans persistance, protégé par mot de passe  |
+| `prometheus`        | `data`                                             | collecte `api`, `worker`, `node-exporter`, évalue alertes   |
+| `alertmanager`      | `data`, `egress`                                   | envoie les alertes au topic ntfy (accès sortant)            |
+| `node-exporter`     | `data`                                             | collecteur textfile seul : métrique de sauvegarde de l'hôte |
 
 Le proxy (`deploy/caddy/Caddyfile`) envoie `/api/*` et `/.well-known/*` à l'API et le reste à Nuxt,
 refuse `/metrics`, `/health` et `/ready` (`404`), écrase `X-Forwarded-For`, `-Proto` et `-Host`, ajoute
-HSTS et retire `Server`. L'API ne lit `X-Forwarded-For` que depuis l'adresse du proxy
+HSTS et retire `Server`. Prometheus, Alertmanager et le node exporter ne publient aucun port et ne
+sont pas routés par Caddy (SEC-33) ; Alertmanager rejoint `egress` pour joindre ntfy, comme le worker
+pour le SMTP. Les trois tournent sans privilège (`nobody`), système de fichiers en lecture seule,
+données dans les volumes `prometheus-data` (rétention 15 jours ou 1 Go, au premier atteint :
+`PROMETHEUS_RETENTION_TIME`, `PROMETHEUS_RETENTION_SIZE`) et `alertmanager-data` (silences et journal
+des notifications, 5 jours). L'API ne lit `X-Forwarded-For` que depuis l'adresse du proxy
 (`TRUSTED_PROXY_CIDRS=10.89.0.2/32`, SEC-32). L'issuer vaut `https://$NTAUTH_DOMAIN/api/auth`
 quelle que soit la requête (SEC-01).
 
@@ -54,9 +62,31 @@ une limite par route avant tout rate limit : 16 Kio pour les routes dont le suje
    | `better_auth_secrets`  | `1:<openssl rand -base64 32>`                           |
    | `data_encryption_keys` | `v1:<openssl rand -base64 32>`                          |
    | `smtp_password`        | mot de passe SMTP (vide si aucun)                       |
+   | `ntfy_url`             | URL du topic d'alerte, `https://<serveur ntfy>/<topic>` |
+   | `ntfy_token`           | jeton d'accès ntfy (`tk_...`) du compte qui publie      |
 
    Sauvegarder ces fichiers dans un coffre : sans eux, les données chiffrées d'une sauvegarde sont
    illisibles. Ne jamais définir `BETTER_AUTH_SECRET` (singulier) : l'API refuse de démarrer.
+
+   Topic ntfy des alertes (`docs/operations/alerts.md#notifications`) : un nom long et aléatoire
+   (`ntauth-alerts-$(openssl rand -hex 12)`), qui ne sert qu'à NTAuth, et un compte ntfy dédié qui
+   n'a que le droit d'écrire sur ce topic.
+   - Serveur ntfy auto-hébergé (avec `auth-file` et `auth-default-access: deny-all`) :
+     `ntfy user add ntauth-alerts`, `ntfy access ntauth-alerts <topic> write-only`, puis
+     `ntfy token add ntauth-alerts` ; le téléphone s'abonne avec un autre compte en lecture seule.
+   - ntfy.sh : un compte, le topic réservé si l'offre le permet (sinon le nom aléatoire est la seule
+     protection : quiconque le connaît peut lire les alertes), un jeton créé dans les réglages du
+     compte.
+
+   `printf '%s' 'https://ntfy.example.com/<topic>' > deploy/secrets/ntfy_url` et
+   `printf '%s' 'tk_...' > deploy/secrets/ntfy_token`, sans retour à la ligne. Un jeton ntfy donne
+   tous les droits du compte : d'où le compte dédié.
+
+   Répertoire du collecteur textfile, lu par le service `node-exporter` (il doit exister avant le
+   démarrage, Docker ne le crée pas) et écrit par la sauvegarde (`docs/operations/backups.md`) :
+   `sudo install -d -m 0755 -o ntauth -g ntauth /var/lib/node_exporter/textfile_collector`. Un autre
+   chemin se donne par `NODE_EXPORTER_TEXTFILE_DIR` dans `deploy/production.env`, avec le même
+   `BACKUP_METRICS_FILE` dans `/etc/ntauth/backup.env`.
 
 3. Démarrer :
 
@@ -81,7 +111,12 @@ une limite par route avant tout rate limit : 16 Kio pour les routes dont le suje
    L'administrateur se connecte sur `https://$NTAUTH_DOMAIN/sign-in` et enrôle son TOTP (P2).
 
 5. Vérifier : `curl -s https://$NTAUTH_DOMAIN/.well-known/openid-configuration` (issuer exact),
-   `curl -o /dev/null -w '%{http_code}' https://$NTAUTH_DOMAIN/metrics` (`404`).
+   `curl -o /dev/null -w '%{http_code}' https://$NTAUTH_DOMAIN/metrics` (`404`), les cibles
+   Prometheus (`$compose exec prometheus wget -qO- http://localhost:9090/api/v1/targets`, trois
+   `"health":"up"`), puis une alerte réelle : `$compose stop api`, attendre la notification
+   `NTAuthApiDown` sur le téléphone (3 min environ), `$compose start api`, attendre `Resolved`.
+   Tant que la première sauvegarde n'a pas tourné, `NTAuthBackupMissing` se déclenche au bout de
+   30 min : c'est attendu (`docs/operations/backups.md`).
 
 Un administrateur seul qui a perdu son appareil TOTP : `$compose exec -e DATABASE_URL_FILE=/run/secrets/database_url
 -e DATA_ENCRYPTION_KEYS_FILE=/run/secrets/data_encryption_keys api bun cli/reset-mfa.js --email <email>`
@@ -96,8 +131,19 @@ retour opérateur exceptionnel, après sauvegarde). Ne jamais supprimer le volum
 ## Test de fumée
 
 `deploy/scripts/smoke-production.sh` construit les images, démarre cette Compose (projet
-`ntauth-smoke`, CA interne de Caddy, proxy sur `127.0.0.1:58443`), exécute P1 et vérifie le routage
-public (SEC-33), puis supprime le projet et ses volumes.
+`ntauth-smoke`, CA interne de Caddy, proxy sur `127.0.0.1:58443`), exécute P1, vérifie le routage
+public (SEC-33) et les trois cibles Prometheus, puis supprime le projet et ses volumes. Les secrets
+ntfy y visent un topic injoignable. `SMOKE_PROJECT`, `SMOKE_HTTPS_PORT` et `SMOKE_HTTP_PORT`
+changent le projet et les ports.
+
+`deploy/scripts/alerting-drill.sh` démarre la même stack avec un ntfy jetable en HTTPS
+(`deploy/smoke/compose.alerting.yaml`), simule deux pannes et attend chaque notification, déclenchée
+puis résolue (`docs/operations/alerts.md#notifications`), en 15 min environ.
+
+`deploy/smoke/compose.load.yaml` prépare une stack au test de charge `tooling/load/run.ts --target`
+(base `ntauth_loadtest` et Redis publiés sur `127.0.0.1`, plafonds par IP relevés) : jamais sur la
+stack de production, voir
+[`2026-12-25-load-local-stack.md`](../docs/operations/evidence/2026-12-25-load-local-stack.md).
 
 ## Exploitation
 

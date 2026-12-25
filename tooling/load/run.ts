@@ -8,9 +8,18 @@
 // 127.0.0.1:58380 with the test Redis, measures each scenario at each level, prints a Markdown
 // report and writes it to --report when given. Per-IP ceilings are raised for the run (every
 // virtual user shares 127.0.0.1, like the NTScout BFF); per-subject limits stay on.
+//
+//   bun tooling/load/run.ts --target https://auth.example.com [--vus ...] [--duration ...] [--report ...]
+//
+// Measures a stack that is already running (compose.production.yaml behind its proxy) and starts no
+// API. The issuer and public origin come from its discovery document. The seed empties and fills
+// LOAD_DATABASE_URL, the stack's own database (its name must contain `test`), with the stack's
+// keyrings LOAD_BETTER_AUTH_SECRETS_FILE and LOAD_DATA_ENCRYPTION_KEYS_FILE (the first signing key
+// is encrypted with them); LOAD_REDIS_URL is the stack's Redis, for the cache misses. The stack raises its own per-IP ceilings (deploy/smoke/compose.load.yaml);
+// NODE_EXTRA_CA_CERTS trusts a local CA. Never aim it at a database that holds real data.
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { RedisClient } from "bun";
 
@@ -24,12 +33,27 @@ const durationSeconds = Number(option("duration", "15"));
 const pool = option("pool", "10");
 const reportFile = process.argv.includes("--report") ? option("report", "") : "";
 const port = Number(option("port", "58380"));
-const origin = `http://127.0.0.1:${port}`;
-const issuer = `${origin}/api/auth`;
+const target = option("target", "").replace(/\/+$/, "");
 const redirectUri = "https://load.example.test/callback";
-const databaseUrl = process.env.TEST_DATABASE_URL;
-const redisUrl = process.env.TEST_REDIS_URL;
-if (!databaseUrl || !redisUrl) throw new Error("TEST_DATABASE_URL and TEST_REDIS_URL are required");
+const databaseUrl = target ? process.env.LOAD_DATABASE_URL : process.env.TEST_DATABASE_URL;
+const redisUrl = target ? process.env.LOAD_REDIS_URL : process.env.TEST_REDIS_URL;
+if (!databaseUrl || !redisUrl) {
+  throw new Error(
+    target ? "LOAD_DATABASE_URL and LOAD_REDIS_URL are required" : "TEST_DATABASE_URL and TEST_REDIS_URL are required"
+  );
+}
+
+/** Where requests go, and the public origin the API expects in `Origin` (they differ behind a proxy). */
+async function endpoints(): Promise<{ base: string; publicOrigin: string; issuerPath: string }> {
+  if (!target)
+    return { base: `http://127.0.0.1:${port}`, publicOrigin: `http://127.0.0.1:${port}`, issuerPath: "/api/auth" };
+  const response = await fetch(`${target}/.well-known/openid-configuration`);
+  if (!response.ok) throw new Error(`discovery failed on ${target}: ${response.status}`);
+  const issuer = new URL(((await response.json()) as { issuer: string }).issuer);
+  return { base: target, publicOrigin: issuer.origin, issuerPath: issuer.pathname };
+}
+const { base, publicOrigin, issuerPath } = await endpoints();
+const issuer = `${base}${issuerPath}`;
 
 const THRESHOLDS_MS: Record<string, number> = { token: 300, "policies-hit": 50, "policies-miss": 150 };
 const password = `Load-${randomBytes(12).toString("base64url")}`;
@@ -38,16 +62,41 @@ const fixtureFile = join(scratch, "accounts.json");
 const maxUsers = Math.max(...levels);
 const key = () => randomBytes(32).toString("base64");
 const huge = "1000000/60";
-const apiEnv = {
+/** Target mode: the stack's keyrings, never the ones Bun may have loaded from a local `.env`. */
+function stackKeyrings(): Record<string, string> {
+  if (!target) return {};
+  const secrets = process.env.LOAD_BETTER_AUTH_SECRETS_FILE;
+  const keys = process.env.LOAD_DATA_ENCRYPTION_KEYS_FILE;
+  if (!secrets || !keys)
+    throw new Error("LOAD_BETTER_AUTH_SECRETS_FILE and LOAD_DATA_ENCRYPTION_KEYS_FILE are required");
+  // Empty, so that the seed reads the files and its own `.env` loading does not fill them in.
+  return {
+    BETTER_AUTH_SECRETS: "",
+    BETTER_AUTH_SECRETS_FILE: secrets,
+    DATA_ENCRYPTION_KEYS: "",
+    DATA_ENCRYPTION_KEYS_FILE: keys,
+  };
+}
+const seedEnv = {
   ...process.env,
+  ...stackKeyrings(),
   NODE_ENV: "test",
+  AUTH_BASE_URL: `${publicOrigin}${issuerPath}`,
+  TRUSTED_ORIGINS: publicOrigin,
+  TEST_DATABASE_URL: databaseUrl,
+  DATABASE_URL: databaseUrl,
+  REDIS_URL: redisUrl,
+  LOAD_USERS: String(maxUsers),
+  LOAD_PASSWORD: password,
+  LOAD_FIXTURE_FILE: fixtureFile,
+  LOAD_REDIRECT_URI: redirectUri,
+};
+// Local mode only: the API process this script starts, with fresh keys.
+const apiEnv = {
+  ...seedEnv,
   API_HOST: "127.0.0.1",
   API_PORT: String(port),
-  AUTH_BASE_URL: issuer,
-  TRUSTED_ORIGINS: origin,
-  DATABASE_URL: databaseUrl,
   DATABASE_POOL_MAX: pool,
-  REDIS_URL: redisUrl,
   BETTER_AUTH_SECRETS: `1:${key()}`,
   DATA_ENCRYPTION_KEYS: `v1:${key()}`,
   RATE_LIMIT_AUTH_SIGN_IN_IP: huge,
@@ -57,10 +106,6 @@ const apiEnv = {
   // The sign-in scenario signs the same account in many times a minute on purpose.
   RATE_LIMIT_AUTH_SIGN_IN: huge,
   RATE_LIMIT_AUTH_SIGN_IN_LOCKOUT: huge,
-  LOAD_USERS: String(maxUsers),
-  LOAD_PASSWORD: password,
-  LOAD_FIXTURE_FILE: fixtureFile,
-  LOAD_REDIRECT_URI: redirectUri,
 };
 
 interface Account {
@@ -95,9 +140,9 @@ function cookiesOf(response: Response): string {
 }
 
 async function signIn(account: Account): Promise<Response> {
-  return fetch(`${origin}/api/auth/sign-in/email`, {
+  return fetch(`${issuer}/sign-in/email`, {
     method: "POST",
-    headers: { "content-type": "application/json", origin },
+    headers: { "content-type": "application/json", origin: publicOrigin },
     body: JSON.stringify({ email: account.email, password }),
   });
 }
@@ -150,18 +195,20 @@ async function prepare(account: Account): Promise<VirtualUser> {
   const { url, verifier } = await authorizeUrl();
   let response = await fetch(url, { headers: { cookie }, redirect: "manual" });
   let location = response.headers.get("location") ?? "";
-  if (location.startsWith("/consent")) {
+  if (new URL(location, publicOrigin).pathname === "/consent") {
     response = await fetch(`${issuer}/oauth2/consent`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin, cookie },
-      body: JSON.stringify({ accept: true, oauth_query: new URL(location, origin).search.slice(1) }),
+      headers: { "content-type": "application/json", origin: publicOrigin, cookie },
+      body: JSON.stringify({ accept: true, oauth_query: new URL(location, publicOrigin).search.slice(1) }),
       redirect: "manual",
     });
     location = response.headers.get("location") ?? ((await response.json()) as { url?: string }).url ?? "";
   }
   const code = codeOf(location);
   if (!code) throw new Error(`no code for ${account.email}: ${location.slice(0, 80)}`);
-  const tokens = (await (await exchange(code, verifier)).json()) as { access_token: string; refresh_token: string };
+  const exchanged = await exchange(code, verifier);
+  if (exchanged.status !== 200) throw new Error(`token exchange failed: ${exchanged.status} ${await exchanged.text()}`);
+  const tokens = (await exchanged.json()) as { access_token: string; refresh_token: string };
   return { ...account, cookie, accessToken: tokens.access_token, refreshToken: tokens.refresh_token };
 }
 
@@ -221,7 +268,7 @@ const SCENARIOS: Record<string, Scenario> = {
 };
 
 function policies(user: VirtualUser): Promise<Response> {
-  return fetch(`${origin}/api/v1/iam/effective-policies?organization_id=${user.organizationId}&service=ntscout`, {
+  return fetch(`${base}/api/v1/iam/effective-policies?organization_id=${user.organizationId}&service=ntscout`, {
     headers: { authorization: `Bearer ${user.accessToken}` },
   });
 }
@@ -275,6 +322,13 @@ async function runLevel(name: string, scenario: Scenario, users: VirtualUser[], 
   });
 }
 
+/** 1, 5 and 15 minute load averages of the load generator's host, at the end of the run. */
+function loadAverage(): string {
+  return loadavg()
+    .map(value => value.toFixed(2))
+    .join(", ");
+}
+
 function git(...args: string[]): string {
   return Bun.spawnSync(["git", ...args])
     .stdout.toString()
@@ -282,7 +336,7 @@ function git(...args: string[]): string {
 }
 
 const seed = Bun.spawnSync(["bun", "apps/api/tests/support/load-seed.ts"], {
-  env: apiEnv,
+  env: target ? seedEnv : apiEnv,
   stdout: "inherit",
   stderr: "inherit",
 });
@@ -290,12 +344,16 @@ if (seed.exitCode !== 0) throw new Error("load seed failed");
 const accounts = (await Bun.file(fixtureFile).json()) as Account[];
 rmSync(scratch, { recursive: true, force: true });
 
-const api = Bun.spawn(["bun", "apps/api/src/index.ts"], { env: apiEnv, stdout: "ignore", stderr: "inherit" });
+const api = target
+  ? undefined
+  : Bun.spawn(["bun", "apps/api/src/index.ts"], { env: apiEnv, stdout: "ignore", stderr: "inherit" });
 const rows: Row[] = [];
 try {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
+  // A target stack is already up (its discovery answered); /ready is not public behind the proxy.
+  const readinessAttempts = api ? 120 : 0;
+  for (let attempt = 0; attempt < readinessAttempts; attempt += 1) {
     if (
-      await fetch(`${origin}/ready`).then(
+      await fetch(`${base}/ready`).then(
         response => response.ok,
         () => false
       )
@@ -316,8 +374,8 @@ try {
   }
   redis.close();
 } finally {
-  api.kill();
-  await api.exited;
+  api?.kill();
+  await api?.exited;
 }
 
 const format = (value: number) => (Number.isFinite(value) ? value.toFixed(1) : "n/a");
@@ -338,8 +396,13 @@ const failed = rows.some(
 const errorRate = total === 0 ? 0 : errors / total;
 const summary = [
   `Commit: ${git("rev-parse", "--short", "HEAD")}${git("status", "--porcelain") ? " (with local changes)" : ""}`,
-  `Command: bun --env-file=.env tooling/load/run.ts --vus ${levels.join(",")} --duration ${durationSeconds} --pool ${pool}`,
-  `Pool: DATABASE_POOL_MAX=${pool}; ${navigator.hardwareConcurrency} logical CPUs; ${durationSeconds} s per scenario and level`,
+  target
+    ? `Command: bun tooling/load/run.ts --target ${target} --vus ${levels.join(",")} --duration ${durationSeconds}`
+    : `Command: bun --env-file=.env tooling/load/run.ts --vus ${levels.join(",")} --duration ${durationSeconds} --pool ${pool}`,
+  target
+    ? `Target: ${target} (issuer ${publicOrigin}${issuerPath}); pool set by the stack; ${durationSeconds} s per scenario and level`
+    : `Pool: DATABASE_POOL_MAX=${pool}; ${durationSeconds} s per scenario and level`,
+  `Load generator: ${navigator.hardwareConcurrency} logical CPUs; load average ${loadAverage()} (1, 5, 15 min) at the end of the run`,
   `Error rate (excluding 429): ${(errorRate * 100).toFixed(3)} % (threshold 0.1 %)`,
   `Verdict: ${failed || errorRate >= 0.001 ? "FAIL" : "PASS"}`,
 ];

@@ -1,6 +1,6 @@
-# Scrape configuration for a Prometheus attached to the Compose `data` network (the API and worker
-# metrics are never routed by the public proxy, SEC-33). Alert rules: alerts.yml, tested by
-# alerts.test.yml (docs/operations/alerts.md).
+# Scrape configuration of the Prometheus of compose.production.yaml, on the internal `data` network
+# (the API and worker metrics are never routed by the public proxy, SEC-33). Alert rules: alerts.yml,
+# tested by alerts.test.yml; notifications: alertmanager.yml (docs/operations/alerts.md).
 global:
   scrape_interval: 15s
   evaluation_interval: 30s
@@ -19,10 +19,9 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["worker:8081"]
-  # Node exporter of the Docker host, started with
-  # `--collector.textfile.directory=/var/lib/node_exporter/textfile_collector`: it publishes
-  # ntauth_backup_last_success_timestamp_seconds (NTAuthBackupMissing). Replace the target with the
-  # address at which this Prometheus reaches the host's node exporter.
+  # Node exporter of the Compose (textfile collector only): it publishes
+  # ntauth_backup_last_success_timestamp_seconds from the host's NODE_EXPORTER_TEXTFILE_DIR
+  # (NTAuthBackupMissing).
   - job_name: node
     static_configs:
       - targets: ["node-exporter:9100"]

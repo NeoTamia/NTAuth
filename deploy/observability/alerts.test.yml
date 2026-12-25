@@ -1,6 +1,6 @@
 # promtool unit tests of alerts.yml (docs/operations/alerts.md#validation):
 # docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" \
-#   prom/prometheus:v3.7.3 test rules /etc/prometheus/alerts.test.yml
+#   prom/prometheus:v3.13.7 test rules /etc/prometheus/alerts.test.yml
 rule_files:
   - alerts.yml
 evaluation_interval: 1m

@@ -162,11 +162,20 @@ jobs:
         run: |
           promtool() {
             docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" \
-              prom/prometheus:v3.7.3@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038 "$@"
+              prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9 "$@"
           }
           promtool check config /etc/prometheus/prometheus.yml
           promtool check rules /etc/prometheus/alerts.yml
           promtool test rules /etc/prometheus/alerts.test.yml
+      - name: Check the Alertmanager configuration and its routes
+        run: |
+          amtool() {
+            docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/etc/alertmanager:ro" \
+              prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36 "$@"
+          }
+          amtool check-config /etc/alertmanager/alertmanager.yml
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=critical)" = ntfy-critical
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=warning)" = ntfy
       # Backup script with stand-ins for docker and gpg (the metric NTAuthBackupMissing reads), and
       # the selection and checks of the npm release.
       - run: bun test tooling/operations tooling/release
