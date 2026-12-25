@@ -5,9 +5,9 @@ import { createLogger, MetricsRegistry, type Logger } from "@neotamia/ntauth-obs
 import { sql } from "drizzle-orm";
 import { createApp, type App } from "./app";
 import type { RedisClient } from "bun";
-import { rejectingAccessTokenVerifier, type AccessTokenVerifier } from "./auth/access-token";
+import type { AccessTokenVerifier } from "./auth/access-token";
 import { createAuth, type Auth } from "./auth/better-auth";
-import { createOAuthExtension } from "./auth/oauth";
+import { createNTAuthAccessTokenVerifier, createOAuthExtension } from "./auth/oauth";
 import type { ApiEnv } from "./env";
 import { createGuards } from "./http/guards";
 import { systemClock, type Clock } from "./http/request-context";
@@ -86,8 +86,10 @@ export function createRuntime(env: ApiEnv, overrides: RuntimeOverrides = {}): Ru
     metrics,
     authBaseUrl: env.authBaseUrl,
     publicOrigin: env.publicOrigin,
-    iamInvalidation: createIamInvalidation(redis),
-    accessTokenVerifier: overrides.accessTokenVerifier ?? rejectingAccessTokenVerifier,
+    iamInvalidation: createIamInvalidation(redis, { logger }),
+    // Lot L4 verifier (SEC-01, SEC-14): keys in memory, issuer fixed to AUTH_BASE_URL, one SQL query.
+    accessTokenVerifier:
+      overrides.accessTokenVerifier ?? createNTAuthAccessTokenVerifier({ db, issuer: env.authBaseUrl, clock }),
     trustedOrigins: env.trustedOrigins,
     oauthCorsOrigins: env.oauthCorsOrigins,
     trustedProxies: env.trustedProxies,
