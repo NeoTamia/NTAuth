@@ -1,4 +1,4 @@
-// Publication manifest (spec 6.3, L5). In the monorepo the package exports its sources and declares
+// Publication manifest (spec 6.3, L5) of the published packages. In the monorepo a package exports its sources and declares
 // `catalog:` and `workspace:*` versions; the published manifest points at `dist` and pins every
 // dependency to the exact version the monorepo resolves, so npm and GitHub Packages receive the same
 // tarball whatever registry or package manager installs it.
@@ -71,6 +71,8 @@ export function createReleaseManifest(source: SourceManifest, sources: VersionSo
     compilerOptions: { strict: true, noUncheckedIndexedAccess: true },
     ...(dependencies ? { dependencies } : {}),
     ...(peerDependencies ? { peerDependencies } : {}),
-    ...(source.publishConfig ? { publishConfig: source.publishConfig } : {}),
+    // Provenance is a command-line flag of the release (`publish.ts`): npm only, since GitHub Packages
+    // has none, and a `publishConfig.provenance` here could not be turned off for the mirror.
+    publishConfig: { access: "public" },
   };
 }

@@ -27,7 +27,7 @@
     "provenance": true
   },
   "scripts": {
-    "release:pack": "bun scripts/pack.ts",
+    "release:pack": "bun ../../tooling/release/pack.ts",
     "build": "bun build src/index.ts --outdir dist --target bun --format esm --dts --external elysia --external jose --external @neotamia/permissions",
     "test:coverage": "bun test --coverage tests/unit",
     "test:unit": "bun test tests/unit",

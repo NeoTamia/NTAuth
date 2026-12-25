@@ -1,14 +1,16 @@
-// `bun run release:pack [--dry-run] [--release-dir <dir>]`: builds `dist`, stages the publishable package in
+// `bun run release:pack [--dry-run] [--release-dir <dir>]`, from a published package's directory
+// (`@neotamia/permissions`, `@neotamia/elysia-auth`): builds `dist`, stages the publishable package in
 // `<release-dir>/package` (dist, README, LICENSE and the release manifest, nothing else) and packs it
-// into `<release-dir>/neotamia-elysia-auth-<version>.tgz` (default `.release`). The release workflow
-// publishes that one tarball to both registries and compares its hash (NTAUTH-101). Without
-// `--dry-run`, unreleased `0.0.0` versions are refused.
+// into `<release-dir>/<scope>-<name>-<version>.tgz` (default `.release`). `bun pm pack` writes fixed
+// dates and modes, so the same commit always yields the same bytes. The release workflow publishes
+// that one tarball to npm and GitHub Packages and compares its hash (NTAUTH-101, `publish.ts`).
+// Without `--dry-run`, unreleased `0.0.0` versions are refused.
 import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createReleaseManifest, PUBLISHED_FILES, type SourceManifest } from "./release-manifest";
 
-const packageDir = resolve(import.meta.dir, "..");
-const rootDir = resolve(packageDir, "../..");
+const packageDir = process.cwd();
+const rootDir = resolve(import.meta.dir, "../..");
 const dryRun = process.argv.includes("--dry-run");
 const releaseDirArgument = process.argv.indexOf("--release-dir");
 const releaseDir = resolve(

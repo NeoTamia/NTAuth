@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createReleaseManifest, type SourceManifest } from "../../scripts/release-manifest";
+import { createReleaseManifest, type SourceManifest } from "../../../../tooling/release/release-manifest";
 
 const packageDir = resolve(import.meta.dir, "../..");
 const sources = { catalog: { jose: "6.3.1", elysia: "2.0.0-rc.11" }, workspaces: { "@neotamia/permissions": "1.2.3" } };
@@ -11,6 +11,7 @@ const source: SourceManifest = {
   version: "1.0.0",
   license: "GPL-3.0-only",
   exports: { ".": "./src/index.ts" },
+  publishConfig: { access: "public", provenance: true },
   scripts: { build: "bun build" },
   dependencies: { "@neotamia/permissions": "workspace:*", jose: "catalog:" },
   peerDependencies: { elysia: "catalog:" },
@@ -28,6 +29,7 @@ describe("published manifest", () => {
     });
     expect(manifest.files).toEqual(["dist", "README.md", "LICENSE"]);
     expect(manifest.license).toBe("GPL-3.0-only");
+    expect(manifest.publishConfig).toEqual({ access: "public" });
     expect(manifest).not.toHaveProperty("scripts");
     expect(manifest).not.toHaveProperty("devDependencies");
     expect(JSON.stringify(manifest)).not.toMatch(/catalog:|workspace:|src\//);
@@ -51,7 +53,7 @@ describe("published manifest", () => {
   test("the tarball holds only dist, the declarations, README.md, LICENSE and the release manifest", async () => {
     const releaseDir = await mkdtemp(join(tmpdir(), "elysia-auth-release-"));
     try {
-      const child = Bun.spawn(["bun", "scripts/pack.ts", "--dry-run", "--release-dir", releaseDir], {
+      const child = Bun.spawn(["bun", "run", "release:pack", "--dry-run", "--release-dir", releaseDir], {
         cwd: packageDir,
         stdout: "pipe",
         stderr: "pipe",
