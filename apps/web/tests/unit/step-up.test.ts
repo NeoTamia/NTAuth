@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import StepUpDialog from "~/components/StepUpDialog.vue";
+import ElevationBadge from "~/components/app/ElevationBadge.vue";
 import { inNuxt, useFakeFetch } from "./helpers";
 
 async function openDialog() {
@@ -72,5 +73,31 @@ describe("StepUpDialog", () => {
     type(input, "999999");
     await vi.waitFor(() => expect(document.body.textContent).toMatch(/Nouvel essai possible dans 1 min (30|29) s/));
     expect(document.body.textContent).toContain("Trop de codes incorrects.");
+  });
+});
+
+describe("ElevationBadge", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  test("shows 10 min right after the elevation, however long the badge was mounted before", async () => {
+    useFakeFetch({ autoSessionUserId: "u-camille" });
+    const stepUp = inNuxt(() => useStepUp());
+    // Shared Nuxt state: the dialog tests above left an elevation behind.
+    stepUp.elevatedUntil.value = null;
+    const mountedAt = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(mountedAt);
+    const wrapper = await mountSuspended(ElevationBadge);
+    expect(wrapper.text()).toBe("");
+
+    // The elevation lands 9 s after mounting, before the badge's next 10 s tick.
+    const elevatedAt = mountedAt + 9_000;
+    clock.mockReturnValue(elevatedAt);
+    stepUp.settle(true, new Date(elevatedAt + 10 * 60_000));
+    await nextTick();
+    expect(wrapper.text()).toContain("Mode administrateur : 10 min");
+    wrapper.unmount();
   });
 });

@@ -18,6 +18,9 @@
       .map(value => new Date(value as string | Date).getTime());
     return candidates.length ? Math.max(...candidates) : 0;
   });
+  // A new elevation is counted from now, not from the last tick (up to 10 s old): with the
+  // rounding up below, a stale tick showed "11 min" right after a 10-minute elevation.
+  watch(until, () => (now.value = Date.now()));
   const minutes = computed(() => Math.ceil((until.value - now.value) / 60_000));
 </script>
 
