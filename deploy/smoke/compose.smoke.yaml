@@ -1,0 +1,33 @@
+# Overrides of compose.production.yaml for the local production smoke test (SEC-33,
+# deploy/scripts/smoke-production.sh): images built locally, Caddy's internal CA, the proxy on
+# 127.0.0.1 only, throwaway secrets from SMOKE_SECRETS_DIR and the shared Mailpit for the worker.
+services:
+  api:
+    image: ntauth-api:smoke
+  worker:
+    image: ntauth-worker:smoke
+    networks:
+      - data
+      - mailpit
+  web:
+    image: ntauth-web:smoke
+
+networks:
+  mailpit:
+    external: true
+
+secrets:
+  database_url:
+    file: ${SMOKE_SECRETS_DIR:?}/database_url
+  redis_url:
+    file: ${SMOKE_SECRETS_DIR}/redis_url
+  postgres_password:
+    file: ${SMOKE_SECRETS_DIR}/postgres_password
+  redis_password:
+    file: ${SMOKE_SECRETS_DIR}/redis_password
+  better_auth_secrets:
+    file: ${SMOKE_SECRETS_DIR}/better_auth_secrets
+  data_encryption_keys:
+    file: ${SMOKE_SECRETS_DIR}/data_encryption_keys
+  smtp_password:
+    file: ${SMOKE_SECRETS_DIR}/smtp_password

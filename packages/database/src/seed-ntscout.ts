@@ -123,8 +123,10 @@ function listFromEnv(value: string | undefined): string[] {
 }
 
 if (import.meta.main) {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL is required");
+  // Production passes secrets as files (compose.production.yaml): DATABASE_URL_FILE first.
+  const file = process.env.DATABASE_URL_FILE;
+  const databaseUrl = file ? (await Bun.file(file).text()).trim() : process.env.DATABASE_URL;
+  if (!databaseUrl) throw new Error("DATABASE_URL or DATABASE_URL_FILE is required");
   const { client, db } = createDatabase(databaseUrl, { max: 1 });
   try {
     const result = await seedNtscout(db, {
