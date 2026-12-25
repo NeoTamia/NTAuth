@@ -3,7 +3,6 @@
 // Better Auth whitelist (SEC-17) and the lot routes. Errors always leave through `problemOf` (SEC-18).
 import { openapi } from "@elysia/openapi";
 import { DomainError, isDenialAudited, recordAudit } from "@neotamia/ntauth-database";
-import { normalizeRoute } from "@neotamia/ntauth-observability";
 import { Elysia, setupTypebox } from "elysia";
 import { version } from "../package.json";
 import { CORE_AUTH_PATHS, createAuthPathMatcher, type AuthPathRule } from "./auth/paths";
@@ -84,6 +83,21 @@ async function auditForbidden(
   }).catch(() => deps.logger.warn("audit.write_failed", { action: "authorization.denied" }));
 }
 
+/**
+ * Route label of the request metrics (V2-16): the registered pattern, never the raw path, so
+ * unknown paths cannot add series. Requests answered before routing (CSRF, rate limit, unknown or
+ * non-canonical path) share `unmatched`; `/api/auth/*` keeps its whitelisted paths, a fixed set.
+ */
+function metricsRoute(
+  matched: string | undefined,
+  method: string,
+  pathname: string,
+  isAuthPathAllowed: (method: string, path: string) => boolean
+): string {
+  if (matched !== "/api/auth/*") return matched || "unmatched";
+  return isAuthPathAllowed(method, pathname.slice("/api/auth".length)) ? pathname : "unmatched";
+}
+
 export function createApp(deps: AppDependencies) {
   const trustedOrigins = new Set(deps.trustedOrigins);
   const corsOrigins = new Set(deps.oauthCorsOrigins);
@@ -136,11 +150,11 @@ export function createApp(deps: AppDependencies) {
         });
         return problemOf(requestId, "INTERNAL_ERROR");
       })
-      .onAfterResponse(({ request, responseValue, set }) => {
+      .onAfterResponse(({ request, responseValue, set, route: matched }) => {
         const context = requestContext(request);
         const status =
           responseValue instanceof Response ? responseValue.status : typeof set.status === "number" ? set.status : 200;
-        const route = normalizeRoute(requestPath(request));
+        const route = metricsRoute(matched, request.method, requestPath(request), isAuthPathAllowed);
         const durationSeconds = (performance.now() - (context?.startedAt ?? performance.now())) / 1000;
         deps.metrics.increment("ntauth_http_requests_total", "Completed API requests", {
           method: request.method,
