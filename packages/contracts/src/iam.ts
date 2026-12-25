@@ -4,6 +4,7 @@ import { Type, type Static, type StaticDecode } from "typebox";
 import {
   CursorQuerySchema,
   DateTimeSchema,
+  PageOf,
   DisplayNameSchema,
   EmailSchema,
   ExtendObject,
@@ -322,6 +323,69 @@ export const EffectivePoliciesSchema = Type.Object(
   { additionalProperties: false }
 );
 
+// Additions of lot L3 (additive, announced to L6): pages, group members, the admin view of a
+// member's effective policies and its route parameters.
+export const ServicePageSchema = PageOf(ServiceSchema);
+export const CatalogPageSchema = PageOf(CatalogEntrySchema);
+export const ServiceGrantPageSchema = PageOf(ServiceGrantSchema);
+export const GroupPageSchema = PageOf(GroupSchema);
+export const GroupMemberSchema = Type.Object(
+  {
+    userId: UserIdSchema,
+    name: Type.String({ maxLength: 160 }),
+    email: EmailSchema,
+    addedBy: UserIdSchema,
+    addedAt: DateTimeSchema,
+  },
+  { additionalProperties: false }
+);
+export const GroupMemberPageSchema = PageOf(GroupMemberSchema);
+export const PolicyPageSchema = PageOf(PolicySchema);
+export const PolicyVersionPageSchema = PageOf(PolicyVersionSchema);
+export const AttachmentPageSchema = PageOf(AttachmentSchema);
+export const MemberEffectivePoliciesParamsSchema = Type.Object(
+  { orgId: UuidSchema, userId: UserIdSchema },
+  { additionalProperties: false }
+);
+/** Path that attaches a policy to the member: directly, through their role or through a group. */
+export const EffectivePolicySourceSchema = Type.Union([
+  Type.Object({ type: Type.Literal("user") }, { additionalProperties: false }),
+  Type.Object({ type: Type.Literal("role"), role: OrganizationRoleSchema }, { additionalProperties: false }),
+  Type.Object(
+    { type: Type.Literal("group"), groupId: UuidSchema, groupName: Type.String({ maxLength: 160 }) },
+    { additionalProperties: false }
+  ),
+]);
+/**
+ * Read-only admin view (spec 5.4). `access` says why the lists may be empty: `granted` (active
+ * member, active grant), `no_grant` (active member without an active grant for the service) or
+ * `inactive` (membership, user, organization or service not active).
+ */
+export const MemberEffectivePoliciesSchema = Type.Object(
+  {
+    organizationId: UuidSchema,
+    service: ServiceKeySchema,
+    subjectUserId: UserIdSchema,
+    access: Type.Union([Type.Literal("granted"), Type.Literal("no_grant"), Type.Literal("inactive")]),
+    grantStatus: Type.Union([ServiceGrantStatusSchema, Type.Null()]),
+    policies: Type.Array(
+      Type.Object(
+        {
+          id: UuidSchema,
+          name: Type.String({ maxLength: 160 }),
+          version: Type.Integer({ minimum: 1 }),
+          documentHash: Sha256Hex,
+          statements: Type.Array(PolicyStatementSchema),
+          sources: Type.Array(EffectivePolicySourceSchema, { minItems: 1 }),
+        },
+        { additionalProperties: false }
+      )
+    ),
+    statements: Type.Array(PolicyStatementSchema),
+  },
+  { additionalProperties: false }
+);
+
 export type Service = StaticDecode<typeof ServiceSchema>;
 export type CatalogEntry = StaticDecode<typeof CatalogEntrySchema>;
 export type PolicyDocumentContract = Static<typeof PolicyDocumentSchema>;
@@ -332,3 +396,5 @@ export type Attachment = StaticDecode<typeof AttachmentSchema>;
 export type Group = StaticDecode<typeof GroupSchema>;
 export type ServiceGrant = StaticDecode<typeof ServiceGrantSchema>;
 export type EffectivePolicies = Static<typeof EffectivePoliciesSchema>;
+export type GroupMember = StaticDecode<typeof GroupMemberSchema>;
+export type MemberEffectivePolicies = Static<typeof MemberEffectivePoliciesSchema>;
