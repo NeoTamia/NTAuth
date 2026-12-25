@@ -99,19 +99,17 @@ dégradé, halo ni emoji. Mode « Operate » : des composants familiers, une seu
   step-up (6 chiffres, collage, code faux, verrou), formulaires de mot de passe et d'invitation,
   états de `/sign-in`. Ils passent par l'adaptateur en mémoire `tests/support/fake-api.ts` au moyen
   d'un `fetch` remplacé (`tests/unit/helpers.ts`).
-- **Navigateur** (Playwright, desktop et mobile, `apps/web/tests/browser`) : P7 (deux organisations,
-  sélection automatique, aucune organisation, refus, consentement déjà donné, requête expirée ou
-  altérée, parcours clavier), P4, compte et MFA, en-têtes SEC-30, absence de violation CSP et audit
-  `@axe-core/playwright` sans violation sérieuse ou critique. Ils tournent contre l'adaptateur en
-  mémoire servi par Bun et un build de production de Nuxt, sur `127.0.0.1` :
-
-  ```bash
-  cd apps/web && bunx playwright test           # web 58200, adaptateur d'API 58280
-  ```
-
-  Les ports se règlent par `L6_WEB_PORT` et `L6_API_PORT`. L'adaptateur expose des contrôles de
-  test (`POST /__fake/reset`, `/__fake/fail`, `/__fake/elevate`) et une page de RP
-  (`/rp/callback`). Le test S8 du socle reste dans `tests/e2e` et la configuration racine.
+- **Navigateur** (Playwright, desktop et mobile, `apps/web/tests/e2e`) : sur la vraie API, avec le
+  worker, Mailpit, le RP NTScout de test et le resource server de L5 (configuration racine, build
+  de production, ou `playwright.nook.config.ts` sur la stack Nook, voir `integration.md`) : P2, P3
+  et P4 avec les vrais emails, P5, P7 complet (deux organisations, sélection automatique, aucune
+  organisation, refus, consentement déjà donné, requête expirée ou altérée, erreur non
+  redirigeable, parcours clavier), P10, compte et MFA, administration plateforme (utilisateurs,
+  clients OAuth, clés de signature), pages membre et groupe, navigation mobile, en-têtes SEC-30,
+  absence de violation CSP et audit `@axe-core/playwright` sans violation sérieuse ou critique.
+  Les données viennent de `apps/api/tests/support/e2e-seed.ts`, un jeu par projet Playwright ; un
+  passage les consomme, il faut relancer le seed avant le suivant. La suite sur l'adaptateur en
+  mémoire (`apps/web/tests/browser`) a été retirée après ce portage (NTAUTH-135).
 
 - Le typecheck de `apps/web` vérifie aussi `tests/` (`bun check -p tests --runExternalCode`).
 
@@ -168,13 +166,12 @@ dégradé, halo ni emoji. Mode « Operate » : des composants familiers, une seu
   et peut être retiré avec son test.
 - **L2** : `UserDetail.memberships` ne donne ni l'identifiant ni le nom de l'organisation (la fiche
   utilisateur de `/admin/users/:userId` ne peut afficher que rôle, statut et date).
-- **Intégration** : la configuration Playwright racine doit reprendre `apps/web/tests/browser`
-  contre la vraie API et le RP de test, puis retirer le transtypage de `useApi()`.
+- **Intégration** : fait pour les tests navigateur (NTAUTH-135) ; reste à retirer le transtypage de
+  `useApi()`.
 
 ## 7. Reste à faire
 
 - Retirer `ContractApi` de `useApi()` quand `App` expose les routes des lots, et corriger les écarts
   de types révélés.
-- Passer les tests navigateur sur la vraie API (P2, P3, P5, P6, P7 complet avec le RP de test, P10).
 - Afficher la date d'enrôlement MFA et l'origine des policies effectives dès que les contrats les
   portent.
