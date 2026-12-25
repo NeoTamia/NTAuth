@@ -14,6 +14,7 @@ import type { JWTPayload } from "jose";
 import { recordOAuthEvent } from "./audit";
 import {
   currentAuthorizationRequest,
+  isClientDisabledSettled,
   readAuthorizationCode,
   readRefreshToken,
   revokeRefreshTokenRow,
@@ -175,7 +176,7 @@ async function revokeCodeTokens(runtime: OAuthRuntime, codeId: string, clientId:
  */
 async function dropMintedTokens(
   runtime: OAuthRuntime,
-  presented: RefreshTokenRecord,
+  presented: { clientId: string; userId: string },
   minted: unknown,
   payload: JWTPayload | undefined
 ): Promise<void> {
@@ -197,10 +198,10 @@ async function dropMintedTokens(
   }
 }
 
-/** The answer Better Auth gives for a revoked refresh token (RFC 6749 5.2). */
-function revokedDuringRotation(): Response {
+/** The answers Better Auth gives for a revoked grant or a disabled client (RFC 6749 5.2). */
+function tokenError(error: "invalid_grant" | "invalid_client"): Response {
   return Response.json(
-    { error: "invalid_grant", error_description: "invalid refresh token" },
+    { error, error_description: error === "invalid_grant" ? "invalid grant" : "client is disabled" },
     { status: 400, headers: { "cache-control": "no-store", pragma: "no-cache" } }
   );
 }
@@ -424,19 +425,24 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
             if (!isApiError(returned)) {
               const tokens = (returned ?? {}) as { access_token?: unknown; refresh_token?: unknown; scope?: unknown };
               const payload = decodePayload(tokens.access_token);
-              if (state.refresh && state.generation !== undefined) {
-                // Waits for any revocation of the user still in flight, then compares (V2-04).
-                const settled = await settledAuthGeneration(runtime.db, state.refresh.userId);
-                if (settled !== state.generation) {
-                  await dropMintedTokens(runtime, state.refresh, tokens.refresh_token, payload);
-                  await recordOAuthEvent(runtime, {
-                    ...base,
-                    action: "oauth.token.denied",
-                    outcome: "denied",
-                    metadata: { grantType: state.grantType, error: "invalid_grant" },
-                  });
-                  return revokedDuringRotation();
-                }
+              const holder = state.refresh ?? state.code;
+              // Waits for a revocation of the user (V2-04) or a disabling of the client (V2-12) still
+              // in flight, then drops what was minted across it.
+              const revoked =
+                state.refresh && state.generation !== undefined
+                  ? (await settledAuthGeneration(runtime.db, state.refresh.userId)) !== state.generation
+                  : false;
+              const disabled = !revoked && holder ? await isClientDisabledSettled(runtime.db, holder.clientId) : false;
+              if (holder && (revoked || disabled)) {
+                await dropMintedTokens(runtime, holder, tokens.refresh_token, payload);
+                const error = disabled ? "invalid_client" : "invalid_grant";
+                await recordOAuthEvent(runtime, {
+                  ...base,
+                  action: "oauth.token.denied",
+                  outcome: "denied",
+                  metadata: { grantType: state.grantType, error },
+                });
+                return tokenError(error);
               }
               const codeId = state.codeId ?? state.refresh?.authorizationCodeId ?? undefined;
               if (payload && codeId) await rememberCodeToken(runtime, codeId, payload);

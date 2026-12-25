@@ -4,6 +4,7 @@ import { schema } from "@neotamia/ntauth-database";
 import { NTSCOUT_AUDIENCE } from "@neotamia/permissions";
 import { eq } from "drizzle-orm";
 import type { Runtime } from "@/runtime";
+import { oauthBindingOf } from "@/auth/oauth";
 import {
   backend,
   browser,
@@ -14,6 +15,7 @@ import {
   formPost,
   prepareOAuthWorld,
   REDIRECT_URI,
+  refresh,
   runAuthorization,
   setUserStatus,
   type OAuthFixture,
@@ -146,5 +148,48 @@ describe("V2-06 client of token and revocation requests", () => {
       .from(schema.auditEvents)
       .where(eq(schema.auditEvents.action, "oauth.token.issued"));
     expect(audited.map(row => row.clientId)).toEqual(["v2-06-victim"]);
+  });
+});
+
+describe("V2-12 disabling a client", () => {
+  test("SEC-34 V2-12 a disabled client loses its families and its access tokens, re-enabling revives no family", async () => {
+    const flow = await runAuthorization(browser(runtime), fixture.alice, { select: fixture.acme.id });
+    const tokens = (await exchangeCode(backend(runtime), flow)).body;
+    const policies = async (token: string) =>
+      (
+        await backend(runtime).get(
+          `/api/v1/iam/effective-policies?organization_id=${fixture.acme.id}&service=ntscout`,
+          {
+            headers: { authorization: `Bearer ${token}` },
+          }
+        )
+      ).status;
+    expect(await policies(tokens.access_token)).toBe(200);
+
+    const admin = await elevatedAdmin(runtime, fixture.admin);
+    expect((await admin.patch("/api/v1/oauth-clients/ntscout", { disabled: true })).status).toBe(200);
+    const live = await runtime.connection.db
+      .select({ revoked: schema.oauthRefreshToken.revoked })
+      .from(schema.oauthRefreshToken)
+      .where(eq(schema.oauthRefreshToken.clientId, "ntscout"));
+    expect(live.filter(row => row.revoked === null)).toEqual([]);
+    expect(await policies(tokens.access_token)).toBe(401);
+    const verifier = oauthBindingOf(runtime.auth)?.runtime.verifier;
+    expect(
+      await verifier?.verify(tokens.access_token).then(
+        () => "ok",
+        () => "refused"
+      )
+    ).toBe("refused");
+    const [event] = await runtime.connection.db
+      .select({ metadata: schema.auditEvents.metadata })
+      .from(schema.auditEvents)
+      .where(eq(schema.auditEvents.action, "oauth.client.updated"));
+    expect(event?.metadata).toMatchObject({ disabled: true, revokedRefreshTokens: 1 });
+
+    expect((await admin.patch("/api/v1/oauth-clients/ntscout", { disabled: false })).status).toBe(200);
+    // The family is gone for good. (A session-bound access token is checked against the client
+    // again, so it lives on for what is left of its 15 minutes.)
+    expect((await refresh(backend(runtime), tokens.refresh_token)).body.error).toBe("invalid_grant");
   });
 });

@@ -127,7 +127,12 @@ export function createNTAuthAccessTokenVerifier(options: {
       select
         exists(
           select 1 from "user" u
-          where u.id = ${claims.sub} and u.status = 'active' and (
+          where u.id = ${claims.sub} and u.status = 'active'
+            -- A disabled client's tokens stop at once (V2-12).
+            and exists(
+              select 1 from oauth_client c where c.client_id = ${claims.client_id} and c.disabled is not true
+            )
+            and (
             exists(
               select 1 from "session" s
               where s.id = ${claims.sid ?? null} and s.user_id = u.id and s.expires_at > ${now}

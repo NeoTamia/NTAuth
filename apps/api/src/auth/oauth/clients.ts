@@ -156,8 +156,23 @@ export async function updateClient(
     .filter(key => input[key as keyof UpdateClientInput] !== undefined)
     .toSorted()
     .join(",");
+  const disabling = input.disabled === true && !current.disabled;
+  let revokedRefreshTokens = 0;
   await withTransaction(runtime.db, async tx => {
+    // The client row first: a token request in flight waits on it, then sees the client disabled.
     await tx.update(schema.oauthClient).set(set).where(eq(schema.oauthClient.clientId, clientId));
+    if (disabling) {
+      // V2-12 (docs/v2/l4-oauth.md: a disabled client ends its families): re-enabling the client
+      // later must not revive them. Access tokens stop at the verifier, which reads `disabled`.
+      const now = runtime.clock.now();
+      const revoked = await tx.execute<{ id: string }>(sql`
+        update oauth_refresh_token set revoked = ${now} where client_id = ${clientId} and revoked is null returning id
+      `);
+      revokedRefreshTokens = revoked.length;
+      await tx.execute(
+        sql`update oauth_access_token set revoked = ${now} where client_id = ${clientId} and revoked is null`
+      );
+    }
     await recordAudit(tx, {
       action: "oauth.client.updated",
       outcome: "success",
@@ -166,7 +181,11 @@ export async function updateClient(
       resourceType: "oauth_client",
       resourceId: clientId,
       service: current.service,
-      metadata: { fields, disabled: input.disabled ?? current.disabled },
+      metadata: {
+        fields,
+        disabled: input.disabled ?? current.disabled,
+        ...(disabling ? { revokedRefreshTokens } : {}),
+      },
     });
   });
   return toClientContract(await requireClient(runtime, clientId));

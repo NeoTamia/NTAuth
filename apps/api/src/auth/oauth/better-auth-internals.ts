@@ -178,6 +178,19 @@ export async function readRefreshToken(db: Executor, presented: string): Promise
   };
 }
 
+/**
+ * Whether the client is disabled once a disabling still in flight has committed (FOR SHARE on its
+ * row, which the disabling updates first): tokens minted meanwhile are dropped (V2-12).
+ */
+export async function isClientDisabledSettled(db: Executor, clientId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ disabled: schema.oauthClient.disabled })
+    .from(schema.oauthClient)
+    .where(eq(schema.oauthClient.clientId, clientId))
+    .for("share");
+  return row?.disabled === true;
+}
+
 /** Revokes one refresh token row (a rotation successor that escaped a revocation, V2-04). */
 export async function revokeRefreshTokenRow(db: Executor, id: string, at: Date): Promise<void> {
   await db

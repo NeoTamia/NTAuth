@@ -1,4 +1,5 @@
-// V2-04 (audit v2): a refresh rotation in flight never outlives a revocation of the user. Better Auth
+// V2-04 and V2-12 (audit v2): a refresh rotation in flight never outlives a revocation of the user
+// or the disabling of its client. Better Auth
 // rotates in two autocommitted statements (revoke the presented row, insert its successor); a
 // trigger on the test database holds the INSERT on an advisory lock the test owns, so the
 // revocation lands exactly between the two statements, every run.
@@ -161,6 +162,31 @@ describe("V2-04 refresh rotation against revocations", () => {
     const rotated = await pending;
     expect(rotated.status).toBe(400);
     expect(rotated.body.error).toBe("invalid_grant");
+    expect(await liveFamilies()).toBe(0);
+  }, 20_000);
+
+  test("SEC-34 V2-12 a client disabled while a rotation is in flight keeps no family", async () => {
+    const { refreshToken, rowId } = await offlineTokens();
+    const { pending, gate } = await rotationInFlight(refreshToken, rowId);
+    // The first statement of `updateClient` when it disables, kept uncommitted.
+    const disabling = await held(tx =>
+      tx.update(schema.oauthClient).set({ disabled: true }).where(eq(schema.oauthClient.clientId, "ntscout"))
+    );
+    await gate.release();
+    try {
+      await until("the after-hook waiting on the client row", async () => {
+        const rows = await runtime.connection.db.execute<{ waiting: number }>(sql`
+          select count(*)::int as waiting from pg_stat_activity
+          where wait_event_type = 'Lock' and query ilike '%oauth_client%for share%'
+        `);
+        return (rows[0]?.waiting ?? 0) > 0;
+      });
+    } finally {
+      await disabling.release();
+    }
+    const rotated = await pending;
+    expect(rotated.status).toBe(400);
+    expect(rotated.body.error).toBe("invalid_client");
     expect(await liveFamilies()).toBe(0);
   }, 20_000);
 

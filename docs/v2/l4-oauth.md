@@ -116,6 +116,12 @@ lot's ownership (`apps/api/src/auth/oauth/**`, `apps/api/src/routes/oauth/**`,
     `oauth.token.denied` and answers `400 invalid_grant`. A revocation that locks the row after that
     read starts its UPDATE after the successor was committed and revokes it itself. An organization
     suspension (all members) relies on the status checks of the next refresh and of the claims.
+15. **Disabling a client (V2-12).** The disabling updates the client row first, then revokes every
+    refresh token and stored access token of the client in the same transaction (audited
+    `revokedRefreshTokens`); re-enabling it revives no family. The verifier refuses any token of a
+    disabled client. The token after-hook reads `oauth_client.disabled` with `FOR SHARE` and drops
+    what it minted if a disabling committed meanwhile (`400 invalid_client`). A session-bound access
+    token is valid again after a re-enable, for what is left of its 15 minutes.
 
 ## Deviations from the spec
 

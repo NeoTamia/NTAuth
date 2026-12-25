@@ -269,7 +269,7 @@ describe("OAuth client administration", () => {
       .select()
       .from(schema.auditEvents)
       .where(eq(schema.auditEvents.action, "oauth.client.updated"));
-    expect(events[0]?.metadata).toEqual({ fields: "disabled", disabled: true });
+    expect(events[0]?.metadata).toEqual({ fields: "disabled", disabled: true, revokedRefreshTokens: 1 });
   });
 
   test("P7 the public client card shows name, URI and icon only", async () => {
