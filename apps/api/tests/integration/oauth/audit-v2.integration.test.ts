@@ -1,13 +1,19 @@
 // Low findings of the v2 security audit on the OAuth protocol layer (V2-06, V2-12, V2-13, V2-14).
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { schema } from "@neotamia/ntauth-database";
+import { NTSCOUT_AUDIENCE } from "@neotamia/permissions";
+import { eq } from "drizzle-orm";
 import type { Runtime } from "@/runtime";
 import {
   backend,
   browser,
   createOAuthRuntime,
+  decodeJwt,
+  elevatedAdmin,
   exchangeCode,
   formPost,
   prepareOAuthWorld,
+  REDIRECT_URI,
   runAuthorization,
   setUserStatus,
   type OAuthFixture,
@@ -61,5 +67,84 @@ describe("V2-13 userinfo Authorization header", () => {
     expect(revoked.status).toBe(200);
     expect(await userinfo(`Bearer ${token}`)).toBe(401);
     expect(await userinfo(token)).toBe(401);
+  });
+});
+
+describe("V2-06 client of token and revocation requests", () => {
+  const CLIENT = {
+    name: "RP",
+    type: "confidential",
+    service: "ntscout",
+    redirectUris: [REDIRECT_URI],
+    postLogoutRedirectUris: ["https://ntscout.example.test/"],
+    scopes: ["openid", "profile", "email", "offline_access", "ntscout:access"],
+  } as const;
+  const basic = (id: string, secret: string) => `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
+  const post = (path: string, authorization: string, fields: Record<string, string>) =>
+    backend(runtime).request<{ access_token?: string; error?: string }>(path, {
+      method: "POST",
+      body: new URLSearchParams(fields).toString(),
+      headers: { "content-type": "application/x-www-form-urlencoded", authorization },
+    });
+
+  test("SEC-34 V2-06 a body client_id that differs from the Basic client is refused", async () => {
+    const admin = await elevatedAdmin(runtime, fixture.admin);
+    const victim = await admin.post<{ clientSecret: string }>("/api/v1/oauth-clients", {
+      ...CLIENT,
+      clientId: "v2-06-victim",
+    });
+    const attacker = await admin.post<{ clientSecret: string }>("/api/v1/oauth-clients", {
+      ...CLIENT,
+      clientId: "v2-06-attacker",
+    });
+    expect([victim.status, attacker.status]).toEqual([201, 201]);
+    const flow = await runAuthorization(browser(runtime), fixture.alice, {
+      clientId: "v2-06-victim",
+      select: fixture.acme.id,
+    });
+    const exchanged = await post("/api/auth/oauth2/token", basic("v2-06-victim", victim.body.clientSecret), {
+      grant_type: "authorization_code",
+      code: flow.code,
+      redirect_uri: REDIRECT_URI,
+      code_verifier: flow.prepared.verifier,
+      resource: NTSCOUT_AUDIENCE,
+    });
+    const token = String(exchanged.body.access_token);
+    const jti = String(decodeJwt(token).payload.jti);
+    const attackerBasic = basic("v2-06-attacker", attacker.body.clientSecret);
+
+    const revoke = await post("/api/auth/oauth2/revoke", attackerBasic, {
+      token,
+      token_type_hint: "access_token",
+      client_id: "v2-06-victim",
+    });
+    expect(revoke.status).toBe(400);
+    expect(revoke.body.error).toBe("invalid_request");
+    const revocations = await runtime.connection.db
+      .select()
+      .from(schema.oauthTokenRevocations)
+      .where(eq(schema.oauthTokenRevocations.jti, jti));
+    expect(revocations).toEqual([]);
+    expect(await userinfo(`Bearer ${token}`)).toBe(200);
+
+    const own = await runAuthorization(browser(runtime), fixture.alice, {
+      clientId: "v2-06-attacker",
+      select: fixture.acme.id,
+    });
+    const issued = await post("/api/auth/oauth2/token", attackerBasic, {
+      grant_type: "authorization_code",
+      code: own.code,
+      redirect_uri: REDIRECT_URI,
+      code_verifier: own.prepared.verifier,
+      resource: NTSCOUT_AUDIENCE,
+      client_id: "v2-06-victim",
+    });
+    expect(issued.status).toBe(400);
+    expect(issued.body.error).toBe("invalid_request");
+    const audited = await runtime.connection.db
+      .select({ clientId: schema.auditEvents.clientId })
+      .from(schema.auditEvents)
+      .where(eq(schema.auditEvents.action, "oauth.token.issued"));
+    expect(audited.map(row => row.clientId)).toEqual(["v2-06-victim"]);
   });
 });

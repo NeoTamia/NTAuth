@@ -94,6 +94,23 @@ function basicClientId(headers: Headers | undefined): string | undefined {
   return separator > 0 ? decodeURIComponent(decoded.slice(0, separator)) : undefined;
 }
 
+/**
+ * The client of a token or revocation request, as Better Auth authenticates it: the Basic header
+ * first, then the body (V2-06). A body `client_id` naming another client than the Basic one is
+ * refused (`invalid_request`) instead of being trusted by the audit and the `jti` revocation.
+ */
+function requestClientId(context: { body?: unknown; headers?: Headers }): string | undefined {
+  const basic = basicClientId(context.headers);
+  const fromBody = stringField(bodyOf(context), "client_id");
+  if (basic && fromBody && basic !== fromBody) {
+    throw new APIError("BAD_REQUEST", {
+      error: "invalid_request",
+      error_description: "client_id does not match the authenticated client",
+    });
+  }
+  return basic ?? fromBody;
+}
+
 function bodyOf(context: { body?: unknown }): Record<string, unknown> {
   return context.body && typeof context.body === "object" ? (context.body as Record<string, unknown>) : {};
 }
@@ -245,7 +262,7 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
             const body = bodyOf(context);
             const state: TokenRequestState = {
               grantType: stringField(body, "grant_type"),
-              clientId: stringField(body, "client_id") ?? basicClientId(context.headers),
+              clientId: requestClientId(context),
             };
             const code = stringField(body, "code");
             const refresh = stringField(body, "refresh_token");
@@ -259,6 +276,12 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
               }
             }
             tokenRequests.set(context.request, state);
+          }),
+        },
+        {
+          matcher: context => context.path === "/oauth2/revoke",
+          handler: createAuthMiddleware(async context => {
+            requestClientId(context);
           }),
         },
         {
@@ -471,7 +494,8 @@ export function createProtocolPlugin(binding: OAuthBinding): BetterAuthPlugin {
             const runtime = binding.runtime;
             const returned = context.context.returned;
             const body = bodyOf(context);
-            const clientId = stringField(body, "client_id") ?? basicClientId(context.headers);
+            // The before-hook refused a body client_id that differs from the Basic one.
+            const clientId = basicClientId(context.headers) ?? stringField(body, "client_id");
             const token = stringField(body, "token");
             const base = {
               actor: { type: "client" as const, clientId: clientId ?? "unknown" },
