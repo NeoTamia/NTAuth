@@ -270,3 +270,22 @@ describe("NTAUTH-138 revoking a consent", () => {
     expect(await consents(client)).toHaveLength(1);
   });
 });
+
+describe("NTAUTH-138 rate limit of the consent routes", () => {
+  test("SEC-09 the list and the revocation share a per-IP budget (oauth_consents_ip)", async () => {
+    const limited = await createOAuthRuntime({
+      env: { RATE_LIMIT_ENABLED: "true", RATE_LIMIT_OAUTH_CONSENTS_IP: "2/60" },
+      reset: false,
+    });
+    try {
+      const client = await signIn(limited, fixture.alice);
+      expect((await client.get("/api/v1/me/oauth-consents")).status).toBe(200);
+      expect((await client.delete("/api/v1/me/oauth-consents/unknown-consent-id")).status).toBe(404);
+      const refused = await client.get("/api/v1/me/oauth-consents");
+      expect(refused.status).toBe(429);
+      expect(Number(refused.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    } finally {
+      await limited.close();
+    }
+  });
+});

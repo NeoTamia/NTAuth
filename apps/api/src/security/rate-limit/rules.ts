@@ -106,6 +106,8 @@ const MFA_CODE_PATHS = /^\/api\/v1\/mfa\/(?:challenge|enrollment\/verify)$/;
 const INVITATION_TOKEN_PATHS = /^\/api\/v1\/invitations\/(?:preview|accept)$/;
 const OAUTH_INTERACTION_PATHS =
   /^\/api\/(?:auth\/oauth2\/(?:consent|continue)|v1\/oauth\/(?:authorization-context|organization-selection))$/;
+/** The user's own consents (NTAUTH-138): the list and the revocation of one. */
+const OAUTH_CONSENT_PATHS = /^\/api\/v1\/me\/oauth-consents(?:\/[^/]+)?$/;
 
 /**
  * The rules of a runtime. `secureCookies` (production) names the session cookie Better Auth reads,
@@ -174,6 +176,7 @@ export function createRateLimitRules(options: { secureCookies: boolean }): reado
     }),
     rule("oauth_token_ip", POST, "/api/auth/oauth2/token", 600, MINUTE, byIp),
     rule("oauth_interaction_ip", POST, OAUTH_INTERACTION_PATHS, 120, MINUTE, byIp),
+    rule("oauth_consents_ip", ["GET", "DELETE"], OAUTH_CONSENT_PATHS, 120, MINUTE, byIp),
     rule("oauth_revoke_ip", POST, "/api/auth/oauth2/revoke", 600, MINUTE, byIp),
     rule("oauth_userinfo_ip", ["GET", "POST"], "/api/auth/oauth2/userinfo", 600, MINUTE, byIp),
     rule("oauth_end_session_ip", ["GET", "POST"], "/api/auth/oauth2/end-session", 60, MINUTE, byIp),
