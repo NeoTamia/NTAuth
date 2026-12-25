@@ -1,7 +1,7 @@
 # Phase d'intégration (spec 6.4)
 
 Compte rendu de l'intégration des lots L1 à L6 sur `rewrite/v2` (2026-12-25). La revue de sécurité
-finale reste à faire par un autre agent, sur le commit candidat.
+finale a été faite le même jour sur `06879a0` ; ses constats et leurs correctifs sont en section 6.
 
 ## 1. Branchements dans les fichiers gelés
 
@@ -131,3 +131,75 @@ build de production, vérifiée par `test:e2e`), limites de débit actives. Arr�
 | T11 | Porter le reste de la suite navigateur de L6 (adaptateur en mémoire) sur l'API réelle, scénario par scénario                                                                                                                                                                                                                                                                                               | L6             |
 | T12 | `smoke-production.sh` et `test:chaos` dans la CI (jobs manuels)                                                                                                                                                                                                                                                                                                                                            | SEC-28, SEC-33 |
 | T13 | Badge « Mode administrateur : 11 min » vu juste après l'élévation (arrondi par excès du décompte côté web)                                                                                                                                                                                                                                                                                                 | L6             |
+| T14 | Code d'erreur dédié `413 PAYLOAD_TOO_LARGE` : ajouter un code au catalogue alourdit le type `App` d'environ 50 Ko (union répétée dans chaque route) ; les limites par route répondent donc `400 PARSE_ERROR` (« Request body too large »)                                                                                                                                                                  |
+| T15 | Client OAuth réactivé : un access token lié à une session encore vivante redevient valable pour le reste de ses 15 min (les familles, elles, restent révoquées) ; le borner demanderait une date de désactivation sur `oauth_client`                                                                                                                                                                       |
+| T16 | `@neotamia/elysia-auth` : signaler au démarrage l'option `environment` absente quand des policies utilisent `service.environment` (depuis V2-17, un `Deny` conditionné dessus s'applique alors toujours)                                                                                                                                                                                                   |
+
+## 6. Audit de sécurité final et correctifs (2026-12-25)
+
+Rapport : `.pocs/ntauth-v2-security-audit-2026-12-25.md` (hors dépôt), sur `06879a0`. Aucun constat
+Critique ni Haut ; quatre Moyens, treize Bas et un point à valider, tous corrigés avec un test de
+non-régression qui échoue sans le correctif (chemins relatifs à `apps/api/tests/integration/` sauf
+mention).
+
+| Constat | Correctif                                                                                                                                   | Commit    | Test                                                                              |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------- |
+| V2-01   | `strictPath` ; tous les hooks lisent le chemin brut routé ; `//`, `;`, `\`, contrôles et encodages de non-réservés ou de séparateurs en 404 | `26c9919` | `rate-limit-paths.integration.test.ts`                                            |
+| V2-02   | STARTTLS obligatoire ou TLS implicite, TLS 1.2 minimum ; `SMTP_ALLOW_INSECURE=true` (Mailpit) refusé en production                          | `bb5fe5d` | `apps/worker/tests/unit/mailer.test.ts`                                           |
+| V2-03   | rotation `emergency` : clés publiées retirées du JWKS et du vérificateur sur-le-champ ; `scheduled` garde 24 h                              | `8bbb1fa` | `oauth/admin.integration.test.ts` (« SEC-35 V2-03 »)                              |
+| V2-04   | `user.auth_generation` incrémentée en tête de chaque révocation ; relue sous `FOR SHARE` après la rotation                                  | `a51218f` | `oauth/refresh-race.integration.test.ts` (déterministe, 10/10)                    |
+| V2-05   | hachage du mot de passe avant de refuser un compte inactif ; corps identique octet pour octet                                               | `01eaca7` | `sign-in-timing.integration.test.ts`                                              |
+| V2-06   | `client_id` du body différent du client Basic : `400 invalid_request`                                                                       | `6d24b04` | `oauth/audit-v2.integration.test.ts`                                              |
+| V2-07   | IAM en lecture seule pour les admins d'une organisation suspendue, statut relu dans la transaction                                          | `aa20b0f` | `iam/suspended-organization.integration.test.ts`                                  |
+| V2-08   | body au-delà de 16 Kio refusé sur les routes dont le sujet est lu dans le body (`RateLimitRule.maxBodyBytes`)                               | `6f2889c` | `body-limits.integration.test.ts`                                                 |
+| V2-09   | sujet de session lu comme Better Auth (un nom, première occurrence, décodé) ; plafonds `password_change_ip`, `mfa_enrollment_ip`            | `d6a79f7` | `rate-limit-session.integration.test.ts`                                          |
+| V2-10   | `DisplayNameSchema` refuse contrôles et séparateurs de ligne ; le worker aplatit les noms                                                   | `24ee6c9` | `identity/passwords.integration.test.ts`, `apps/worker/tests/unit/worker.test.ts` |
+| V2-11   | cache de policies d'`elysia-auth` indexé aussi par `jti`                                                                                    | `29a5efa` | `packages/elysia-auth/tests/unit/policies.test.ts`                                |
+| V2-12   | désactivation : familles et access tokens stockés révoqués, vérificateur qui lit `disabled`, émission en vol abandonnée                     | `627a446` | `oauth/audit-v2.integration.test.ts`, `oauth/refresh-race.integration.test.ts`    |
+| V2-13   | userinfo : tout en-tête `Authorization` doit être un `Bearer` bien formé                                                                    | `9b38065` | `oauth/audit-v2.integration.test.ts`                                              |
+| V2-14   | audit : `\u0000` retiré, chaînes rendues bien formées ; seul un `tokenType` connu est enregistré                                            | `827206a` | `oauth/audit-v2.integration.test.ts`                                              |
+| V2-15   | statuts des platform admins lus par une seconde instruction, après le verrou                                                                | `ec86f36` | `organizations/platform-admin-race.integration.test.ts` (déterministe)            |
+| V2-16   | métriques étiquetées par route enregistrée, `unmatched` sinon                                                                               | `8daef31` | `metrics.integration.test.ts`                                                     |
+| V2-17   | conditions à trois états : un `Deny` indécidable s'applique, un `Allow` jamais                                                              | `febb636` | `packages/permissions/tests/unit/evaluator.test.ts`                               |
+| V2-NV1  | plafond de 1 Mio (Bun, Caddy `request_body`), limites par route avant le rate limiter, proxy Nitro en streaming                             | `6f2889c` | `body-limits.integration.test.ts`, `apps/web/tests/e2e/body-limits.e2e.ts`        |
+
+V2-NV1 validé : Caddy 2.11 transmet tel quel un body chunked ; avec `request_body max_size 1MiB`, un
+body chunked de 24 Mio reçoit `413` et l'upstream n'en lit pas plus de 1 Mio (essai local avec
+`caddy run` devant un serveur qui compte les octets lus). Nuxt derrière le catch-all ne lit aucun body
+(aucune route serveur), et Caddy le borne aussi ; en développement et en E2E, le proxy Nitro refuse
+une longueur déclarée au-delà de 1 Mio et transmet un body chunked en streaming.
+
+### État SEC après correctifs
+
+Les exigences jugées partielles par l'audit, et leur nouvel état :
+
+| Exigence | Audit   | Après   | Raison                                                            |
+| -------- | ------- | ------- | ----------------------------------------------------------------- |
+| SEC-04   | partiel | tenu    | limite par IP des codes TOTP sans contournement de chemin (V2-01) |
+| SEC-06   | partiel | tenu    | un NUL fourni par le client ne fait plus échouer l'audit (V2-14)  |
+| SEC-09   | tenu    | tenu    | bodies bornés avant le rate limiter (V2-08, V2-NV1)               |
+| SEC-16   | partiel | partiel | mesure en staging toujours à faire (T1)                           |
+| SEC-24   | partiel | tenu    | V2-04, V2-11, V2-13 corrigés ; réserve T15                        |
+| SEC-25   | partiel | tenu    | V2-01, V2-05, V2-08, V2-09, V2-10 corrigés                        |
+| SEC-27   | partiel | tenu    | V2-06, V2-14 corrigés                                             |
+| SEC-28   | tenu    | tenu    | SMTP : TLS exigé (V2-02)                                          |
+| SEC-29   | tenu    | tenu    | règle de suspension appliquée à l'IAM (V2-07)                     |
+| SEC-34   | partiel | tenu    | V2-06, V2-12 corrigés ; réserve T15                               |
+| SEC-35   | partiel | tenu    | rotation d'urgence immédiate (V2-03)                              |
+
+Threat model (`docs/security/threat-model.md`) : TM-01, TM-02, TM-03, TM-05, TM-08, TM-10, TM-16 et
+TM-19 citent les correctifs ; les risques résiduels listent les réserves ci-dessus.
+
+Écarts et choix faits pendant les correctifs :
+
+- Les bodies trop gros répondent `400 PARSE_ERROR` et non `413` (T14) ; au-delà de 1 Mio, Bun et
+  Caddy répondent `413` sans corps RFC 9457.
+- V2-04 ajoute la colonne `user.auth_generation` (migration `20261225133956_auth_generation`, avec
+  `down.sql`, voir `schema-requests.md`) ; la suspension d'une organisation entière n'incrémente pas
+  la génération de chaque membre et s'appuie sur les contrôles de statut du refresh et des claims.
+- V2-03 : le vérificateur relit les clés au plus tard toutes les 60 s, pour qu'une autre instance
+  voie un retrait d'urgence.
+- V2-09 : les règles sont construites par `createRateLimitRules({ secureCookies })`, le nom du cookie
+  de session dépendant de l'environnement ; `RATE_LIMIT_RULES` reste exporté pour les tests.
+- V2-17 change le résultat de policies existantes : un `Deny` conditionné sur un contexte que le
+  resource server ne fournit pas s'applique désormais (fail-closed, spec 1.3 ; voir T16).
