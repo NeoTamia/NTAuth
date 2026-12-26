@@ -240,6 +240,67 @@ describe("SEC-20 retention purges", () => {
   });
 });
 
+describe("NTAUTH-144 masked recipient of failed emails", () => {
+  /** The whole row as PostgreSQL prints it: every column, clear or not. */
+  async function rowText(id: string): Promise<string> {
+    const rows = await db.execute<{ row: string }>(sql`select jobs::text as row from jobs where id = ${id}`);
+    return rows[0]?.row ?? "";
+  }
+
+  test("NTAUTH-144 a job failed for good keeps the masked recipient, never the full address", async () => {
+    const message = invitation("alice.martin@example.test");
+    const id = await enqueueEmail(db, keyring, message);
+    expect((await jobRow(id)).recipientHint).toBe("a•••@example.test");
+    expect(await rowText(id)).not.toContain(message.to);
+
+    const rejecting: Mailer = {
+      send: async () => {
+        throw Object.assign(new Error("550 5.1.1 unknown user"), { responseCode: 550 });
+      },
+    };
+    expect(await processorWith(rejecting).runOnce()).toBe(true);
+    const failed = await jobRow(id);
+    // SEC-11: the encrypted part is gone; only the hint stays for diagnosis.
+    expect(failed).toMatchObject({
+      status: "failed",
+      lastErrorCode: "SMTP_REJECTED",
+      encryptedPayload: null,
+      recipientHint: "a•••@example.test",
+    });
+    const text = await rowText(id);
+    for (const needle of [message.to, "alice.martin", message.variables.acceptUrl, "Bob", "Acme"]) {
+      expect(text.includes(needle), `failed job row contains ${needle}`).toBe(false);
+    }
+  });
+
+  test("NTAUTH-144 the database refuses a full address as a hint", async () => {
+    for (const hint of ["alice@example.test", "al•••@example.test", "a•••@x@y", "anything"]) {
+      const insert = db.insert(jobs).values({ type: "email", payload: {}, recipientHint: hint });
+      await expect(insert).rejects.toThrow();
+    }
+    for (const hint of ["a•••@example.test", "•••@example.test", "•••"]) {
+      await db.insert(jobs).values({ type: "email", payload: {}, recipientHint: hint });
+    }
+  });
+
+  test("NTAUTH-144 the hint disappears with the job at the retention purge (JOB_RETENTION_DAYS)", async () => {
+    const old = await enqueueEmail(db, keyring, invitation("old@example.test"));
+    const recent = await enqueueEmail(db, keyring, invitation("recent@example.test"));
+    const fail = (id: string, ageDays: number) =>
+      db.execute(sql`
+        update jobs set status = 'failed', encrypted_payload = null, last_error_code = 'SMTP_REJECTED',
+          completed_at = now() - (${ageDays} * interval '1 day')
+        where id = ${id}`);
+    await fail(old, 31);
+    await fail(recent, 29);
+
+    const result = await runPurges({ db, keyring, jobRetentionDays: 30, auditRetentionDays: 365 });
+    expect(result.jobs).toBe(1);
+    const hints = await db.select({ id: jobs.id, hint: jobs.recipientHint }).from(jobs);
+    expect(hints).toEqual([{ id: recent, hint: "r•••@example.test" }]);
+  });
+});
+
 describe("SEC-15 progressive re-encryption", () => {
   test("SEC-15 values move to the active version, then the old key can be retired", async () => {
     const ids = await Promise.all(

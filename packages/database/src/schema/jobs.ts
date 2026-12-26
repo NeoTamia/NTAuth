@@ -14,6 +14,12 @@ export const jobs = pgTable(
     payload: jsonb("payload").$type<Record<string, string | number | boolean | null>>().notNull(),
     /** Recipient and link, encrypted with the keyring; cleared when the job becomes terminal (SEC-11). */
     encryptedPayload: text("encrypted_payload"),
+    /**
+     * Masked recipient (`a•••@example.com`) kept for diagnosis once the encrypted payload is gone
+     * (NTAUTH-144, an owner-approved exception to SEC-11). Never the full address; removed with the
+     * job by the retention purge. `null` for jobs enqueued before the column.
+     */
+    recipientHint: varchar("recipient_hint", { length: 320 }),
     status: varchar("status", { length: 16 }).$type<JobStatus>().notNull().default("available"),
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(5),
@@ -34,6 +40,11 @@ export const jobs = pgTable(
     check(
       "jobs_terminal_check",
       sql`${t.status} not in ('completed', 'failed') or (${t.completedAt} is not null and ${t.encryptedPayload} is null)`
+    ),
+    // At most the first character of the local part, then the domain: a full address is refused.
+    check(
+      "jobs_recipient_hint_check",
+      sql`${t.recipientHint} is null or ${t.recipientHint} ~ '^([^@]?•••@[^@]+|•••)$'`
     ),
     check("jobs_encrypted_payload_check", sql`${t.encryptedPayload} is null or ${t.encryptedPayload} ~ '^v[0-9]+:'`),
   ]
