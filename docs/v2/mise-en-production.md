@@ -113,8 +113,19 @@ et un responsable. Les tickets d'origine sont entre parenthèses.
 ### 4.4 Déploiement et migrations (NTAUTH-110, 113)
 
 - [ ] `deploy/scripts/smoke-production.sh` vert sur le commit de la release (NTAUTH-136 en CI).
-- [ ] Sauvegarde avant migration ; migrations sous verrou consultatif, une seule instance API.
-- [ ] Retour arrière répété en staging : digests précédents, sans `down.sql`.
+- [ ] Compte de déploiement à l'uid 1000 (celui de `bun` dans les images), `deploy/secrets/` aux
+      droits vérifiés par `deploy/scripts/preflight.sh` (`0600`, `0640` groupe 65534 pour
+      Alertmanager) ; cosign et jq installés.
+- [ ] `preflight.sh` vert sur le VPS, **avec** la vérification cosign (signature et SBOM des trois
+      digests de release).
+- [ ] Déploiement par `deploy/scripts/deploy.sh` : copie datée de `production.env`, sauvegarde avant
+      migration, vérifications après déploiement vertes. Migrations sous verrou consultatif, une
+      seule instance API. Fait en local le 2026-12-26
+      ([preuve](../operations/evidence/2026-12-26-deploy-rollback-local.md)) ; reste le VPS.
+- [ ] Retour arrière répété en staging : digests précédents, sans `down.sql`
+      (`deploy/scripts/rollback-drill.sh` ou les images de GHCR). Fait en local le 2026-12-26 :
+      N-1 tourne sur le schéma N, environ 1 s d'indisponibilité par déploiement.
+- [ ] Fiche de chaque migration de la release lue (`docs/operations/migrations.md`).
 - [ ] P1 : `bootstrap-admin`, enrôlement TOTP de l'administrateur (P2), `seed-ntscout`.
 - [ ] `openid-configuration` : issuer exact ; JWKS avec la première clé de signature.
 
@@ -207,27 +218,43 @@ le staging puis la production.
 | NTAUTH-112 | sauvegarde et restauration                 | Done    | timer et copie hors VPS sur l'hôte, exercice en staging (4.5)                |
 | NTAUTH-111 | logs, métriques, alertes                   | ouvert  | tableaux de bord (Grafana, avec NTAUTH-123), alerte simulée sur le VPS (4.6) |
 | NTAUTH-115 | charge et récupération                     | ouvert  | mesure sur le VPS (NTAUTH-125), pannes rejouées en staging (4.7)             |
-| NTAUTH-110 | déploiement VPS, migrations contrôlées     | à faire | voir 6.1                                                                     |
-| NTAUTH-113 | migrations de production et retour arrière | à faire | voir 6.1                                                                     |
+| NTAUTH-110 | déploiement VPS, migrations contrôlées     | ouvert  | local fait (6.1) ; premier `deploy.sh` et préflight cosign sur le VPS (4.4)  |
+| NTAUTH-113 | migrations de production et retour arrière | ouvert  | local fait (6.1) ; retour arrière rejoué en staging (4.4)                    |
 | NTAUTH-114 | checklist de mise en production            | à faire | la section 4 ; fermé au go                                                   |
 
 ### 6.1 Déploiement et migrations (NTAUTH-110, 113)
 
 La v1 avait `deploy/scripts/deploy.sh`, `preflight.sh`, un conteneur `migrate` et
-`docs/operations/migrations.md` ; la v2 ne les a pas repris. En v2, l'API applique les migrations
-au démarrage sous verrou consultatif, et chaque migration a son `down.sql` testé (SEC-10). Reste à
-écrire, sans dépendre du VPS :
+`docs/operations/migrations.md`. En v2, l'API applique les migrations au démarrage sous verrou
+consultatif, et chaque migration a son `down.sql` testé (SEC-10) : pas de conteneur `migrate`
+(l'exercice local n'en a pas montré le besoin). Fait le 2026-12-26, sans VPS :
 
-- `deploy/scripts/preflight.sh` : digests présents et signés (cosign), fichiers de secrets en `0600`
-  dans un dossier `0700`, variables interdites absentes, espace disque, Compose valide ;
-- `deploy/scripts/deploy.sh` : préflight, copie datée de `production.env` (retour arrière par
-  digests), sauvegarde avant toute migration, `up --wait`, vérification post-déploiement (issuer,
-  JWKS, routage SEC-33, `/ready` en interne), message de retour arrière en cas d'échec ;
-- `docs/operations/migrations.md` : règles expand/contract, fiche par migration (durée, verrous,
-  sauvegarde obligatoire ou non, compatibilité N-1, `down.sql` sûr ou non) pour les six migrations
-  actuelles, et procédure de retour arrière par version ;
-- un exercice local qui déploie la version N-1 puis N, puis revient à N-1 par les digests, avec sa
-  preuve dans `docs/operations/evidence/`.
+- `deploy/scripts/preflight.sh` : digests `sha256:` complets, signature cosign et attestation SBOM
+  de chaque digest pour l'identité du workflow `oci.yaml` d'un tag de release, secrets (dossier
+  `0700`, droits par conteneur lecteur, non vides, sans retour à la ligne final), `BETTER_AUTH_SECRET`
+  et `SMTP_ALLOW_INSECURE` absents, `CADDY_TLS=internal` refusé en production, dossier du node
+  exporter, espace disque, Compose valide et images toutes épinglées. `PREFLIGHT_SKIP_SIGNATURES=yes`
+  pour des images locales, refusé en production ;
+- `deploy/scripts/deploy.sh` : confirmation, préflight, copie datée `0600` de `production.env` et
+  historique dans `deploy/releases/`, sauvegarde avant tout démarrage d'API sur une base non vide,
+  `pull`, `up --wait`, vérifications (issuer, JWKS, `404` publics, `/ready` interne, contrôles
+  partagés avec `smoke-production.sh` par `deploy/scripts/lib/checks.sh`), commande exacte de retour
+  arrière en cas d'échec ;
+- [`docs/operations/migrations.md`](../operations/migrations.md) : règles expand/contract,
+  comportement au démarrage, sauvegarde obligatoire, fiche de chacune des six migrations (durée
+  mesurée, verrous, compatibilité N-1, `down.sql` sûr ou non), retour arrière par version, fiche
+  obligatoire dans la pull request d'une nouvelle migration ;
+- exercice local `deploy/scripts/rollback-drill.sh` : N-1 (`c0378d3`) puis N (`9f80e57`, migration
+  `job_recipient_hint`), retour à N-1 par les digests sur le schéma N, N à nouveau, migration qui
+  échoue puis retour par la commande affichée
+  ([preuve](../operations/evidence/2026-12-26-deploy-rollback-local.md)).
+
+Constat de l'exercice : les secrets en `0600` ne sont pas lisibles par Alertmanager (`nobody`) ; ses
+trois secrets passent en `0640` groupe 65534, et le compte de déploiement doit avoir l'uid 1000.
+
+Reste, sur le VPS (checklist 4.4) : compte de déploiement et droits des secrets, `cosign` et `jq`
+installés, premier déploiement par `deploy.sh` avec la vérification cosign des images de release,
+puis un retour arrière rejoué en staging avec les images de GHCR.
 
 ## 7. Post-V1 (NTAUTH-37, 116 à 124)
 
