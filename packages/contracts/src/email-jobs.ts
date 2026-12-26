@@ -14,8 +14,8 @@ export const EmailJobSchema = Type.Object(
     /** Template of the message (`email.invitation`...), from the clear part of the job. */
     template: Type.String({ maxLength: 64 }),
     /**
-     * Masked recipient (`a•••@example.com`) while the job is still retried. `null` once it failed for
-     * good: a terminal job loses its encrypted part, recipient included (SEC-11).
+     * Masked recipient (`a•••@example.com`), stored at enqueue time and kept after the encrypted part
+     * is cleared (NTAUTH-144). `null` for a job enqueued before NTAUTH-144.
      */
     recipient: Type.Union([Type.String({ maxLength: 320 }), Type.Null()]),
     state: EmailJobStateSchema,

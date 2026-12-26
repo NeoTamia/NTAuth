@@ -1,12 +1,12 @@
 // Failed email jobs of the outbox, for platform administrators (NTAUTH-132). Only the template,
-// the counters, the stable error code and a masked recipient leave this module: never the
-// variables of the message (links, tokens) nor the full address (SEC-11).
+// the counters, the stable error code and the masked recipient stored at enqueue time
+// (`recipient_hint`, NTAUTH-144) leave this module: never the variables of the message (links,
+// tokens) nor the full address. Nothing is decrypted here.
 import type { EmailJobState } from "@neotamia/ntauth-contracts";
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { Executor } from "../../client";
 import { DomainError } from "../../errors";
-import type { Keyring } from "../../keyring";
-import { decryptEmailPayload, EMAIL_JOB_TYPE } from "../../outbox";
+import { EMAIL_JOB_TYPE } from "../../outbox";
 import { jobs } from "../../schema/jobs";
 import {
   decodeCursor,
@@ -42,30 +42,8 @@ const retrying = and(inArray(jobs.status, ["available", "running"]), isNotNull(j
 /** `timestamptz::text` as PostgreSQL writes it, checked before the cast so a forged cursor is a 422. */
 const TIMESTAMP_KEY = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[+-]\d{2}(?::\d{2})?$/;
 
-/** `alice@example.com` -> `a•••@example.com`: enough to recognise a recipient, not to read it. */
-export function maskEmail(address: string): string {
-  const at = address.lastIndexOf("@");
-  if (at <= 0) return "•••";
-  return `${address.slice(0, 1)}•••${address.slice(at)}`;
-}
-
-function maskedRecipient(keyring: Keyring, encryptedPayload: string | null): string | null {
-  if (encryptedPayload === null) return null;
-  try {
-    return maskEmail(decryptEmailPayload(keyring, encryptedPayload).to);
-  } catch {
-    // A key version missing from DATA_ENCRYPTION_KEYS: the worker retries such jobs, the list
-    // shows them without a recipient.
-    return null;
-  }
-}
-
 /** Newest first; `state` narrows to one of the two states, both by default. */
-export async function listEmailJobFailures(
-  db: Executor,
-  keyring: Keyring,
-  input: EmailJobListInput
-): Promise<Page<EmailJobView>> {
+export async function listEmailJobFailures(db: Executor, input: EmailJobListInput): Promise<Page<EmailJobView>> {
   const limit = pageLimit(input);
   const cursor = decodeCursor(input.cursor, 2);
   if (cursor && (!TIMESTAMP_KEY.test(cursor[0] as string) || !isUuid(cursor[1] as string))) {
@@ -77,7 +55,7 @@ export async function listEmailJobFailures(
     .select({
       id: jobs.id,
       payload: jobs.payload,
-      encryptedPayload: jobs.encryptedPayload,
+      recipientHint: jobs.recipientHint,
       status: jobs.status,
       attempts: jobs.attempts,
       maxAttempts: jobs.maxAttempts,
@@ -105,7 +83,7 @@ export async function listEmailJobFailures(
       return {
         id: row.id,
         template: typeof template === "string" ? template.slice(0, 64) : "unknown",
-        recipient: isFailed ? null : maskedRecipient(keyring, row.encryptedPayload),
+        recipient: row.recipientHint,
         state: isFailed ? "failed" : "retrying",
         attempts: row.attempts,
         maxAttempts: row.maxAttempts,

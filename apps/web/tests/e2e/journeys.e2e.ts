@@ -159,6 +159,11 @@ test.describe("P2 platform administration", () => {
     await expect(page.getByTestId("elevation-badge").filter({ visible: true })).toContainText(
       "Mode administrateur : 10 min"
     );
+    // NTAUTH-144: a job failed for good still shows its masked recipient, never the address.
+    const failures = page.getByTestId("email-failures");
+    await expect(failures).toContainText("b•••@e2e.test");
+    await expect(failures).toContainText("Abandonné");
+    await expect(failures).not.toContainText("bounced@e2e.test");
     await open(page, "/admin/users?q=owner");
     await expect(page.getByTestId("user-table")).toContainText("Olivia Owner");
   });

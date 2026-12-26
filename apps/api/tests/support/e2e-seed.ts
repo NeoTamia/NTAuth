@@ -21,6 +21,7 @@
 import {
   createDatabase,
   createKeyring,
+  maskEmail,
   recordAudit,
   runMigrations,
   schema,
@@ -178,6 +179,17 @@ try {
     });
   }
   await seedNtscout(db, { redirectUris: [`${rpOrigin}/callback`], postLogoutRedirectUris: [`${rpOrigin}/signed-out`] });
+  // A job the worker gave up on (NTAUTH-144): its encrypted part is gone, the /admin alerts show the
+  // masked recipient kept at enqueue time. Written as the worker leaves it, so it never runs.
+  await db.insert(schema.jobs).values({
+    type: "email",
+    payload: { template: "email.invitation", locale: "fr" },
+    recipientHint: maskEmail("bounced@e2e.test"),
+    status: "failed",
+    attempts: 5,
+    lastErrorCode: "SMTP_REJECTED",
+    completedAt: new Date(),
+  });
 
   const actor = { userId: admin.userId, requestId: crypto.randomUUID() };
   await db.insert(schema.organizations).values(Object.values(E2E_ORGANIZATIONS));

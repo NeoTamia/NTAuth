@@ -1,5 +1,5 @@
 // oxlint-disable eslint/no-await-in-loop -- requests run one after another on purpose: ordering is what these tests check.
-// NTAUTH-132: failed email jobs of the outbox for the platform administration home. Elevated platform
+// NTAUTH-132 and NTAUTH-144: failed email jobs of the outbox for the platform administration home. Elevated platform
 // administrators only, and nothing of the message (variables, links, tokens, full address) leaks.
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { EmailJobPageSchema } from "@neotamia/ntauth-contracts";
@@ -103,9 +103,9 @@ describe("NTAUTH-132 failed email jobs", () => {
       failedAt: null,
     });
     expect(byId.get(retried)?.nextAttemptAt).toBeString();
-    // A terminal job lost its encrypted part (SEC-11): no recipient is left to show.
+    // A terminal job lost its encrypted part (SEC-11); the masked hint stays (NTAUTH-144).
     expect(byId.get(failed)).toMatchObject({
-      recipient: null,
+      recipient: "b•••@example.test",
       state: "failed",
       attempts: 5,
       lastErrorCode: "SMTP_REJECTED",
@@ -114,9 +114,26 @@ describe("NTAUTH-132 failed email jobs", () => {
     expect(byId.get(failed)?.failedAt).toBeString();
 
     const [row] = await db.select().from(schema.jobs).where(eq(schema.jobs.id, retried));
-    for (const secret of [TOKEN, "alice@example.test", "Olivia Owner", row?.encryptedPayload ?? "missing"]) {
+    for (const secret of [
+      TOKEN,
+      "alice@example.test",
+      "bob@example.test",
+      "Olivia Owner",
+      row?.encryptedPayload ?? "missing",
+    ]) {
       expect(response.text).not.toContain(secret);
     }
+  });
+
+  test("NTAUTH-144 a job enqueued before the hint existed shows no recipient", async () => {
+    const admin = await platformAdmin(runtime, clock);
+    const legacy = await invitationJob("legacy@example.test");
+    await db.update(schema.jobs).set({ recipientHint: null }).where(eq(schema.jobs.id, legacy));
+    await scheduleRetry(legacy, "SMTP_TIMEOUT");
+    const response = await admin.client.get<EmailJobPage>("/api/v1/email-jobs");
+    expect(response.body.items).toMatchObject([{ id: legacy, recipient: null, state: "retrying" }]);
+    // The API no longer decrypts the outbox to mask an address.
+    expect(response.text).not.toContain("legacy@example.test");
   });
 
   test("filters by state and pages by cursor without losing or repeating a job", async () => {
