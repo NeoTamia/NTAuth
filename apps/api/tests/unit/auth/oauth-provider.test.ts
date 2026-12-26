@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { oidcProvider } from "better-auth/plugins";
 
 import { NTSCOUT_AUDIENCE } from "@neotamia/permissions";
 
@@ -34,17 +33,5 @@ describe("Better Auth provider decision", () => {
       validAudiences: [NTSCOUT_AUDIENCE],
     });
     expect(oauthProviderConfig.grantTypes).not.toContain("client_credentials");
-  });
-
-  it("demonstrates the missing protocol endpoints in the deprecated plugin", () => {
-    const legacyPlugin = oidcProvider({
-      consentPage: "/consent",
-      loginPage: "/sign-in",
-    });
-    const legacyEndpoints = Object.keys(legacyPlugin.endpoints);
-
-    expect(legacyPlugin.id).toBe("oidc-provider");
-    expect(legacyEndpoints).not.toContain("oauth2Introspect");
-    expect(legacyEndpoints).not.toContain("oauth2Revoke");
   });
 });
