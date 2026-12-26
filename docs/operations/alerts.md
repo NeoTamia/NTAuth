@@ -9,7 +9,11 @@ exposées par le proxy public (SEC-33). Les journaux sont du JSON à événement
 
 ## Notifications
 
-Récepteur : un topic ntfy (décision du 2026-12-25). Alertmanager 0.35 n'a pas d'intégration ntfy :
+Récepteur : un topic ntfy (décision du 2026-12-25), sur un **serveur ntfy auto-hébergé hors du VPS
+de NTAuth** (décision du 2026-12-26) : contrôle d'accès actif avec `deny-all` par défaut, un compte en
+écriture seule sur le topic dont le jeton sert à Alertmanager, un compte en lecture seule pour le
+téléphone (mise en place : [`deploy/README.md`](../../deploy/README.md#premier-déploiement)).
+Alertmanager 0.35 n'a pas d'intégration ntfy :
 il poste son webhook standard (`webhook_configs`) sur l'URL du topic, avec l'en-tête
 `X-Template: alertmanager`, et ntfy (2.39) le met en forme avec son template intégré. Sur le
 téléphone :
@@ -29,13 +33,38 @@ ni dans la Compose, ni dans les journaux. Leur création est décrite dans
 [`deploy/README.md`](../../deploy/README.md#premier-déploiement).
 
 Un envoi en échec est réessayé jusqu'au tour suivant du groupe, puis journalisé par Alertmanager
-(`Notify for alerts failed`) et compté dans `alertmanager_notifications_failed_total`. Personne
-n'est prévenu si Alertmanager lui-même, ou l'hôte, tombe : voir les décisions ouvertes de
-NTAUTH-142 (veille externe).
+(`Notify for alerts failed`) et compté dans `alertmanager_notifications_failed_total`. Si
+Prometheus, Alertmanager ou l'hôte tombe, plus rien ne part vers ntfy : c'est la veille externe qui
+prévient (ci-dessous).
+
+Apprise (envisagé, non retenu) se brancherait par un `webhook_configs` vers son API, avec un
+`payload` qui produit `title` et `body` : voir `deploy/README.md`.
 
 Exercice local de bout en bout : `deploy/scripts/alerting-drill.sh` (ntfy jetable en HTTPS, API
 arrêtée, métrique de sauvegarde absente puis trop vieille, chaque alerte reçue puis résolue).
 Preuve : [`evidence/2026-12-25-alerting-local.md`](evidence/2026-12-25-alerting-local.md).
+
+## Veille externe
+
+`Watchdog` (NTAUTH-143) est toujours active (`vector(1)`, sévérité `none`). Alertmanager la route vers
+le seul récepteur `watchdog`, jamais vers ntfy, et la renvoie toutes les 2 min (`repeat_interval` de
+1 min, vérifié à chaque tour de groupe de 1 min ; sans notification de résolution) à l'URL de ping
+d'un dead man's switch externe (`deploy/secrets/watchdog_url` : healthchecks.io, moniteur « push »
+d'Uptime Kuma ou équivalent, hors du VPS). Ce service alerte, par son propre canal, quand les pings
+cessent :
+
+- Alertmanager arrêté, ou sans accès sortant : les pings cessent tout de suite ;
+- Prometheus arrêté : Alertmanager garde l'alerte jusqu'à son expiration (4 min au plus sans
+  renouvellement de Prometheus ; un dernier ping 2 min après l'arrêt dans l'exercice), puis les pings
+  cessent ;
+- hôte arrêté ou injoignable : les deux à la fois.
+
+Réglage conseillé du service : période de 2 min, tolérance de 5 min, soit une alerte 7 à 11 min après
+la panne. Premiers gestes quand il alerte : `$compose ps prometheus alertmanager`, puis
+`logs --tail=100 alertmanager` (`Notify for alerts failed` sur le récepteur `watchdog` : URL ou accès
+sortant), puis l'état de l'hôte. Une alerte de la veille sans panne visible : vérifier que l'URL de
+`watchdog_url` est celle du bon check. Exercice local : `deploy/scripts/watchdog-drill.sh`, preuve
+[`evidence/2026-12-26-watchdog-local.md`](evidence/2026-12-26-watchdog-local.md).
 
 ## Validation des règles
 

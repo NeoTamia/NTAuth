@@ -1,5 +1,5 @@
 # Alertmanager of compose.production.yaml (docs/operations/alerts.md#notifications). Every alert of
-# alerts.yml goes to one ntfy topic. Alertmanager has no ntfy integration of its own: it posts its
+# alerts.yml goes to one ntfy topic, except Watchdog, which pings the external dead man's switch. Alertmanager has no ntfy integration of its own: it posts its
 # standard webhook body and ntfy renders it with its built-in `alertmanager` template (title
 # "Alert: <name>" or "Resolved: <name>", then severity, summary and start time per alert).
 # The topic URL and the access token are Compose secrets (deploy/secrets/ntfy_url, ntfy_token):
@@ -12,6 +12,13 @@ route:
   group_interval: 5m
   repeat_interval: 4h
   routes:
+    # NTAUTH-143: the always-firing Watchdog goes to the dead man's switch only. A repeat
+    # interval of 1m is checked on each 1m group tick: one ping every 2 minutes in practice.
+    - matchers: ['alertname="Watchdog"']
+      receiver: watchdog
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
     - matchers: ['severity="critical"']
       receiver: ntfy-critical
 
@@ -50,3 +57,12 @@ receivers:
               values: [high]
             X-Tags:
               values: [ntauth]
+  # External dead man's switch (healthchecks.io, Uptime Kuma push monitor or equivalent): the ping
+  # URL, secret, is read from deploy/secrets/watchdog_url. Never a resolved notification: it would
+  # count as a ping when Prometheus stops and the alert times out.
+  - name: watchdog
+    webhook_configs:
+      - url_file: /run/secrets/watchdog_url
+        send_resolved: false
+        max_alerts: 1
+        timeout: 10s

@@ -44,7 +44,8 @@ services:
     restart: unless-stopped
     shm_size: 256mb
     mem_limit: 1g
-    cpus: 1.5
+    # Sized by the SEC-16 load test through this stack (evidence 2026-12-25-load-local-stack.md).
+    cpus: 2
 
   redis:
     image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
@@ -109,7 +110,8 @@ services:
       retries: 12
       start_period: 20s
     mem_limit: 512m
-    cpus: 1
+    # Sized by the SEC-16 load test: one JavaScript thread, plus scrypt on the thread pool.
+    cpus: 2
 
   worker:
     <<: *runtime
@@ -260,6 +262,7 @@ services:
     secrets:
       - ntfy_url
       - ntfy_token
+      - watchdog_url
     volumes:
       - ./deploy/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - alertmanager-data:/alertmanager
@@ -267,7 +270,7 @@ services:
       - "9093"
     networks:
       - data
-      # Outbound HTTPS to ntfy only.
+      # Outbound HTTPS to ntfy and to the dead man's switch.
       - egress
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9093/-/ready"]
@@ -350,3 +353,5 @@ secrets:
     file: ./deploy/secrets/ntfy_url
   ntfy_token:
     file: ./deploy/secrets/ntfy_token
+  watchdog_url:
+    file: ./deploy/secrets/watchdog_url

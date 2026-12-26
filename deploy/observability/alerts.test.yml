@@ -57,3 +57,22 @@ tests:
             exp_annotations:
               summary: No successful database backup for more than 26 hours
               runbook: docs/operations/alerts.md#sauvegardes
+
+  # NTAUTH-143: Watchdog fires from the first evaluation and never stops, without any input series.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: Always firing, proves that the alerting pipeline works (dead man's switch)
+              runbook: docs/operations/alerts.md#veille-externe
+      - eval_time: 72h
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: Always firing, proves that the alerting pipeline works (dead man's switch)
+              runbook: docs/operations/alerts.md#veille-externe

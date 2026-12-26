@@ -35,6 +35,7 @@ printf 'v1:%s' "$(random)" > "$secrets/data_encryption_keys"
 printf '' > "$secrets/smtp_password"
 printf 'https://ntfy.invalid/ntauth-smoke' > "$secrets/ntfy_url"
 printf 'tk_smoke' > "$secrets/ntfy_token"
+printf 'https://watchdog.invalid/ping/ntauth-smoke' > "$secrets/watchdog_url"
 chmod 0644 "$secrets"/*
 # Node exporter textfile directory (no backup metric here: NTAuthBackupMissing is not checked).
 mkdir -m 0755 "$secrets/textfile"

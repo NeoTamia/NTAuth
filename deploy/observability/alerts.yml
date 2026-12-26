@@ -3,6 +3,14 @@
 groups:
   - name: ntauth
     rules:
+      - alert: Watchdog
+        # NTAUTH-143: always firing. Alertmanager forwards it every 2 minutes to an external dead man's
+        # switch, which alerts when the pings stop (Prometheus, Alertmanager or the host down).
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: Always firing, proves that the alerting pipeline works (dead man's switch)
+          runbook: docs/operations/alerts.md#veille-externe
       - alert: NTAuthApiDown
         expr: up{job="ntauth-api"} == 0
         for: 2m

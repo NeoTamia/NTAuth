@@ -124,16 +124,23 @@ et un responsable. Les tickets d'origine sont entre parenthèses.
 - [ ] Restauration chronométrée sous le RTO de 1 h, preuve datée.
 - [ ] Métrique `ntauth_backup_last_success_timestamp_seconds` et alerte associée.
 
-### 4.6 Supervision (NTAUTH-111, 142)
+### 4.6 Supervision (NTAUTH-111, 142, 143)
 
-- [ ] Prometheus et Alertmanager démarrés, cibles `api` et `worker` en `up`.
-- [ ] Récepteur webhook joignable ; une panne simulée produit une alerte reçue.
+- [ ] Prometheus et Alertmanager démarrés, cibles `api`, `worker` et `node` en `up`.
+- [ ] Serveur ntfy auto-hébergé hors du VPS : `deny-all` par défaut, compte en écriture seule sur le
+      topic et son jeton (`deploy/secrets/ntfy_url`, `ntfy_token`), compte en lecture seule sur le
+      téléphone d'astreinte.
+- [ ] Une panne simulée sur le VPS (`stop api`) produit une notification reçue, puis résolue.
+- [ ] Veille externe (NTAUTH-143) : check du dead man's switch créé hors du VPS
+      (`deploy/secrets/watchdog_url`), un ping reçu toutes les 2 min, `stop alertmanager` le fait
+      alerter par son propre canal.
 - [ ] Journaux JSON conservés (rotation du driver Docker), `requestId` retrouvable.
 - [ ] Astreinte : qui reçoit les alertes, qui peut restaurer, qui peut réinitialiser un MFA.
 
 ### 4.7 Charge et modes dégradés (NTAUTH-115, 125)
 
-- [ ] `bun run test:load` sur le VPS cible, seuils SEC-16 tenus, preuve versionnée (NTAUTH-125).
+- [ ] `bun run test:load` sur le VPS cible (au moins 4 vCPU), seuils SEC-16 tenus, preuve versionnée
+      (NTAUTH-125).
 - [ ] Pannes Redis, SMTP et PostgreSQL observées et reprises (`test:chaos`, NTAUTH-134, 136).
 
 ### 4.8 Sécurité (NTAUTH-108)

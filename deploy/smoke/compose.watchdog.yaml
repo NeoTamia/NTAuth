@@ -1,0 +1,36 @@
+# Overrides for the local watchdog drill (deploy/scripts/watchdog-drill.sh, NTAUTH-143), on top of
+# compose.production.yaml and compose.smoke.yaml. Never part of a deployment: a throwaway dead man's
+# switch on the `egress` network that records the time of every ping on its secret path
+# (WATCHDOG_PATH, the path of the watchdog_url secret) and lists them on GET /pings.
+services:
+  watchdog-sink:
+    image: oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d
+    user: bun
+    read_only: true
+    environment:
+      WATCHDOG_PATH: ${DRILL_WATCHDOG_PATH:?}
+    command:
+      - bun
+      - -e
+      - |
+        const pings = [];
+        Bun.serve({
+          hostname: "0.0.0.0",
+          port: 8080,
+          fetch(request) {
+            const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path === "/pings") return Response.json(pings);
+            if (request.method !== "POST" || path !== process.env.WATCHDOG_PATH) {
+              return new Response("not found", { status: 404 });
+            }
+            pings.push(new Date().toISOString());
+            return new Response("OK");
+          },
+        });
+    networks:
+      - egress
+    healthcheck:
+      test: ["CMD", "bun", "-e", "process.exit((await fetch('http://localhost:8080/pings')).ok ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
