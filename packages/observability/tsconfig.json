@@ -1,8 +1,5 @@
 {
-  "extends": "@neotamia/config/tsconfig/base.json",
-  "compilerOptions": {
-    "paths": { "@/*": ["./src/*"] },
-    "types": ["bun"]
-  },
+  "extends": "../config/tsconfig/base.json",
+  "compilerOptions": { "paths": { "@/*": ["./src/*"] } },
   "include": ["src/**/*.ts", "tests/**/*.ts"]
 }

@@ -1,0 +1,55 @@
+name: Resilience and production smoke
+
+# Manual runs of the two checks that need Docker itself rather than service containers:
+# - SEC-28, `bun run test:chaos`: stops PostgreSQL and Redis, then `docker restart`s Redis, in the
+#   Compose project `ntauth-chaos` (removed at the end by tooling/chaos/run.ts);
+# - SEC-33, deploy/scripts/smoke-production.sh: builds the three images, starts the production
+#   Compose file with the smoke overrides, runs the P1 operator commands and checks the public
+#   routing through Caddy (project `ntauth-smoke`, removed at the end).
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run
+        type: choice
+        default: all
+        options:
+          - all
+          - chaos
+          - smoke-production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: resilience-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  chaos:
+    name: Outages (SEC-28)
+    if: inputs.suite == 'all' || inputs.suite == 'chaos'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      # compose.yaml declares the shared Mailpit network as external; the chaos services do not
+      # join it, but Compose wants it to exist.
+      - run: docker network create mailpit
+      - run: bun run test:chaos
+
+  smoke-production:
+    name: Production smoke (SEC-33)
+    if: inputs.suite == 'all' || inputs.suite == 'smoke-production'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The smoke worker joins the shared Mailpit network (deploy/smoke/compose.smoke.yaml). It runs
+      # in production mode and requires STARTTLS, so it only has to start and report ready.
+      - run: docker network create mailpit
+      - run: deploy/scripts/smoke-production.sh

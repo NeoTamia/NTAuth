@@ -1,5 +1,38 @@
 name: ntauth
 
+# Development stack: the source is bind-mounted and the API, the worker and Nuxt reload on change.
+# Container dependencies stay in named volumes so they never mix with host-installed node_modules.
+# Published ports bind 127.0.0.1 only; the host ports are configurable because 5432 and 6379 are
+# often taken by other projects. Mail goes to the shared Mailpit on the external `mailpit` network
+# (start it with `docker compose -f ~/Dev/Personal/mailpit/compose.yaml up -d`); this file never
+# declares a mail service.
+x-workspace: &workspace
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.dev
+  init: true
+  working_dir: /workspace
+  volumes:
+    - .:/workspace
+    - node-modules:/workspace/node_modules
+    - api-node-modules:/workspace/apps/api/node_modules
+    - web-node-modules:/workspace/apps/web/node_modules
+    - worker-node-modules:/workspace/apps/worker/node_modules
+    - api-client-node-modules:/workspace/packages/api-client/node_modules
+    - config-node-modules:/workspace/packages/config/node_modules
+    - contracts-node-modules:/workspace/packages/contracts/node_modules
+    - database-node-modules:/workspace/packages/database/node_modules
+    - elysia-auth-node-modules:/workspace/packages/elysia-auth/node_modules
+    - observability-node-modules:/workspace/packages/observability/node_modules
+    - permissions-node-modules:/workspace/packages/permissions/node_modules
+    - test-utils-node-modules:/workspace/packages/test-utils/node_modules
+
+# Development secrets come from the generated .env (`bun run env:init`); the apps refuse to start
+# without them. Production reads every secret from a file (see compose.production.yaml).
+x-dev-secrets: &dev-secrets
+  BETTER_AUTH_SECRETS: ${BETTER_AUTH_SECRETS:-}
+  DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:-}
+
 services:
   postgres:
     image: postgres:18.4-trixie@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
@@ -8,9 +41,10 @@ services:
       POSTGRES_PASSWORD: ntauth
       POSTGRES_USER: ntauth
     ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-55632}:5432"
     volumes:
-      - postgres-data:/var/lib/postgresql
+      # Not `postgres-data`: that volume holds the NTAuth v1 database, whose schema v2 never reuses (D6).
+      - postgres18-data:/var/lib/postgresql
       - ./deploy/postgres/init-test-database.sql:/docker-entrypoint-initdb.d/10-create-test-database.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ntauth -d ntauth"]
@@ -21,143 +55,129 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:8.10.0-alpine3.23@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
-      - "${REDIS_HOST_PORT:-6379}:6379"
-    volumes:
-      - redis-data:/data
+      - "127.0.0.1:${REDIS_HOST_PORT:-56479}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10
-      start_period: 5s
     restart: unless-stopped
 
-  mailpit:
-    image: axllent/mailpit:v1.30.7@sha256:d5ecbb067db3705fa953d79e1b7f81ef84038df67aba6c52825d8c02a1ea748a
-    environment:
-      MP_DATABASE: /data/mailpit.db
-      MP_MAX_MESSAGES: "5000"
-    ports:
-      - "${SMTP_HOST_PORT:-1025}:1025"
-      - "${MAILPIT_HTTP_PORT:-8025}:8025"
-    volumes:
-      - mailpit-data:/data
-    healthcheck:
-      test: ["CMD", "/mailpit", "readyz"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 5s
-    restart: unless-stopped
-
-  migrate:
-    build:
-      context: .
-      target: migrate
-    environment:
-      DATABASE_URL: postgres://ntauth:ntauth@postgres:5432/ntauth
-    depends_on:
-      postgres:
-        condition: service_healthy
+  # Syncs the dependency volumes with the bind-mounted lockfile before the applications start.
+  deps:
+    <<: *workspace
+    command: ["bun", "install", "--frozen-lockfile", "--ignore-scripts"]
     restart: "no"
 
   api:
-    build:
-      context: .
-      target: api
+    <<: *workspace
+    working_dir: /workspace/apps/api
+    command: ["bun", "run", "dev"]
     environment:
+      <<: *dev-secrets
       API_HOST: 0.0.0.0
-      API_PORT: 3001
-      AUTH_BASE_URL: ${AUTH_BASE_URL:-http://localhost:3001/api/auth}
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-local-development-secret-change-me-123456}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      API_PORT: 8080
+      AUTH_BASE_URL: http://localhost:${WEB_HOST_PORT:-3000}/api/auth
       DATABASE_URL: postgres://ntauth:ntauth@postgres:5432/ntauth
       NODE_ENV: development
       REDIS_URL: redis://redis:6379
+      TRUSTED_ORIGINS: http://localhost:${WEB_HOST_PORT:-3000}
     ports:
-      - "${API_HOST_PORT:-3001}:3001"
+      - "127.0.0.1:${API_HOST_PORT:-58080}:8080"
     depends_on:
-      migrate:
+      deps:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "const r=await fetch('http://localhost:3001/ready');process.exit(r.ok?0:1)",
-        ]
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:8080/ready"]
       interval: 5s
       timeout: 5s
       retries: 12
-      start_period: 5s
+      start_period: 10s
     restart: unless-stopped
 
   worker:
-    build:
-      context: .
-      target: worker
+    <<: *workspace
+    working_dir: /workspace/apps/worker
+    command: ["bun", "run", "dev"]
     environment:
+      <<: *dev-secrets
       DATABASE_URL: postgres://ntauth:ntauth@postgres:5432/ntauth
-      EMAIL_OUTBOX_POLL_INTERVAL_MS: 1000
-      JOB_LOCK_TIMEOUT_MS: 30000
       NODE_ENV: development
-      REDIS_URL: redis://redis:6379
-      SMTP_FROM: NTAuth <no-reply@neotamia.re>
+      SMTP_FROM: NTAuth <no-reply@ntauth.localhost>
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_SECURE: "false"
+      # The shared Mailpit has no TLS: plain SMTP is a development-only opt-in (V2-02).
+      SMTP_ALLOW_INSECURE: "true"
       WORKER_HOST: 0.0.0.0
-      WORKER_PORT: 3002
-    ports:
-      - "${WORKER_HOST_PORT:-3002}:3002"
-    depends_on:
-      mailpit:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "const r=await fetch('http://localhost:3002/ready');process.exit(r.ok?0:1)",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-      start_period: 5s
-    restart: unless-stopped
-
-  web:
-    build:
-      context: .
-      target: web
-    environment:
-      NITRO_HOST: 0.0.0.0
-      NITRO_PORT: 3000
-      NUXT_PUBLIC_API_BASE_URL: ${NUXT_PUBLIC_API_BASE_URL:-http://localhost:3001}
-    ports:
-      - "${WEB_HOST_PORT:-3000}:3000"
+      WORKER_PORT: 8081
+    networks:
+      - default
+      - mailpit
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test:
-        ["CMD", "bun", "-e", "const r=await fetch('http://localhost:3000/');process.exit(r.ok?0:1)"]
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:8081/ready"]
       interval: 5s
       timeout: 5s
       retries: 12
-      start_period: 5s
+      start_period: 10s
     restart: unless-stopped
 
+  web:
+    <<: *workspace
+    working_dir: /workspace/apps/web
+    command: ["bun", "run", "dev", "--host", "0.0.0.0", "--port", "3000"]
+    environment:
+      NODE_ENV: development
+      NUXT_API_BASE_URL: http://api:8080
+      NUXT_PUBLIC_ORIGIN: http://localhost:${WEB_HOST_PORT:-3000}
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:3000/"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+      start_period: 30s
+    restart: unless-stopped
+
+  # Started only by the devcontainer. It shares the PostgreSQL network namespace, so the
+  # localhost URLs from .env.example work unchanged inside the container.
+  workspace:
+    <<: *workspace
+    profiles: ["devcontainer"]
+    network_mode: service:postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  mailpit:
+    external: true
+
 volumes:
-  mailpit-data:
-  postgres-data:
-  redis-data:
+  postgres18-data:
+  node-modules:
+  api-node-modules:
+  web-node-modules:
+  worker-node-modules:
+  api-client-node-modules:
+  config-node-modules:
+  contracts-node-modules:
+  database-node-modules:
+  elysia-auth-node-modules:
+  observability-node-modules:
+  permissions-node-modules:
+  test-utils-node-modules:

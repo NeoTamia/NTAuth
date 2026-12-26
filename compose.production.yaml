@@ -1,5 +1,10 @@
 name: ntauth-production
 
+# Production stack on one host (spec 2.6): Caddy is the only published service; PostgreSQL, Redis
+# and the monitoring (Prometheus, Alertmanager, node exporter) sit on an internal network. Every secret is a file under deploy/secrets/ (never an environment
+# value). Deploy with `docker compose --env-file deploy/production.env -f compose.production.yaml`,
+# see deploy/README.md. Migrations run when the API starts (advisory lock, rollback on failure).
+
 x-runtime: &runtime
   init: true
   restart: unless-stopped
@@ -11,6 +16,11 @@ x-runtime: &runtime
   tmpfs:
     - /tmp:size=64m,mode=1777
   stop_grace_period: 30s
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "5"
 
 services:
   postgres:
@@ -34,272 +44,315 @@ services:
     restart: unless-stopped
     shm_size: 256mb
     mem_limit: 1g
-    cpus: 1.5
+    # Sized by the SEC-16 load test through this stack (evidence 2026-12-25-load-local-stack.md).
+    cpus: 2
 
   redis:
-    image: redis:8.10.0-alpine3.23@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+    # Rate limits and the IAM cache are rebuilt from scratch after a restart: no persistence.
+    command:
+      - sh
+      - -c
+      - exec redis-server --save "" --appendonly no --maxmemory 128mb --maxmemory-policy volatile-ttl --requirepass "$$(cat /run/secrets/redis_password)"
+    secrets:
+      - redis_password
     networks:
       - data
-    volumes:
-      - redis-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", 'redis-cli -a "$$(cat /run/secrets/redis_password)" --no-auth-warning ping | grep -q PONG']
       interval: 5s
       timeout: 5s
       retries: 12
-      start_period: 10s
     restart: unless-stopped
-    mem_limit: 384m
-    cpus: 0.75
-
-  migrate: &migration-job
-    <<: *runtime
-    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-migrate@${MIGRATE_IMAGE_DIGEST:?set MIGRATE_IMAGE_DIGEST}
-    command: ["up"]
-    environment:
-      DATABASE_URL_FILE: /run/secrets/database_url
-    secrets:
-      - database_url
-    networks:
-      - data
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: "no"
-    mem_limit: 256m
-    cpus: 0.5
-
-  bootstrap-admin:
-    <<: *migration-job
-    profiles: ["bootstrap"]
-    entrypoint: ["bun", "dist/bootstrap-admin-cli.js"]
-    command: []
-    environment:
-      DATABASE_URL_FILE: /run/secrets/database_url
-      NODE_ENV: production
-      NTAUTH_BOOTSTRAP_ADMIN_EMAIL: ${NTAUTH_BOOTSTRAP_ADMIN_EMAIL:-}
-      NTAUTH_BOOTSTRAP_ADMIN_NAME: ${NTAUTH_BOOTSTRAP_ADMIN_NAME:-NTAuth Administrator}
-      NTAUTH_BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap_admin_password
-      NTAUTH_BOOTSTRAP_CONFIRM: ${NTAUTH_BOOTSTRAP_CONFIRM:-}
-    secrets:
-      - bootstrap_admin_password
-      - database_url
-
-  api:
-    <<: *runtime
-    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-api@${API_IMAGE_DIGEST:?set API_IMAGE_DIGEST}
-    environment:
-      API_HOST: 0.0.0.0
-      API_PORT: 3001
-      AUTH_BASE_URL: ${AUTH_BASE_URL:?set AUTH_BASE_URL}
-      BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
-      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
-      DATABASE_URL_FILE: /run/secrets/database_url
-      NODE_ENV: production
-      RATE_LIMIT_ENABLED: "true"
-      REDIS_URL: redis://redis:6379
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:?set TRUSTED_PROXY_CIDRS}
-    secrets:
-      - better_auth_secret
-      - database_url
-    expose:
-      - "3001"
-    networks:
-      - data
-      - edge
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "const r=await fetch('http://localhost:3001/ready');process.exit(r.ok?0:1)",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-    mem_limit: 512m
-    cpus: 1.0
-
-  worker:
-    <<: *runtime
-    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-worker@${WORKER_IMAGE_DIGEST:?set WORKER_IMAGE_DIGEST}
-    environment:
-      DATABASE_URL_FILE: /run/secrets/database_url
-      EMAIL_OUTBOX_POLL_INTERVAL_MS: 1000
-      JOB_LOCK_TIMEOUT_MS: 30000
-      NODE_ENV: production
-      REDIS_URL: redis://redis:6379
-      SMTP_FROM: ${SMTP_FROM:?set SMTP_FROM}
-      SMTP_HOST: ${SMTP_HOST:?set SMTP_HOST}
-      SMTP_PASSWORD_FILE: /run/secrets/smtp_password
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_SECURE: ${SMTP_SECURE:-true}
-      SMTP_USER: ${SMTP_USER:?set SMTP_USER}
-      WORKER_HOST: 0.0.0.0
-      WORKER_PORT: 3002
-    secrets:
-      - database_url
-      - smtp_password
-    networks:
-      - data
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "const r=await fetch('http://localhost:3002/ready');process.exit(r.ok?0:1)",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-    mem_limit: 512m
-    cpus: 1.0
-
-  web:
-    <<: *runtime
-    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-web@${WEB_IMAGE_DIGEST:?set WEB_IMAGE_DIGEST}
-    environment:
-      NITRO_HOST: 0.0.0.0
-      NITRO_PORT: 3000
-      NUXT_PUBLIC_API_BASE_URL: ${NUXT_PUBLIC_API_BASE_URL:?set NUXT_PUBLIC_API_BASE_URL}
-    expose:
-      - "3000"
-    networks:
-      - edge
-    depends_on:
-      api:
-        condition: service_healthy
-    healthcheck:
-      test:
-        ["CMD", "bun", "-e", "const r=await fetch('http://localhost:3000/');process.exit(r.ok?0:1)"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-    mem_limit: 384m
-    cpus: 0.75
-
-  prometheus:
-    image: prom/prometheus:v3.13.2@sha256:508729e0e2d18e11fd742a5a5ca70e557b940a93948c3c95fd0123a6fd538b69
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=30d
-      - --web.enable-lifecycle
-    networks:
-      - data
-    volumes:
-      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./deploy/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
-      - prometheus-data:/prometheus
-    depends_on:
-      api:
-        condition: service_healthy
-      worker:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "--spider", "http://localhost:9090/-/ready"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: 512m
-    cpus: 0.75
-
-  alertmanager:
-    image: prom/alertmanager:v0.33.1@sha256:9e082985f56f4c8c9f724e18f2288c6708f472e56a5286b8863d080434ea065d
-    command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
-      - --storage.path=/alertmanager
-    networks:
-      - data
-    volumes:
-      - ./deploy/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - alertmanager-data:/alertmanager
-    healthcheck:
-      test: ["CMD", "wget", "--spider", "http://localhost:9093/-/ready"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-    restart: unless-stopped
+    read_only: true
     security_opt:
       - no-new-privileges:true
     mem_limit: 192m
     cpus: 0.5
 
-  grafana:
-    image: grafana/grafana:13.1.3@sha256:ab5cb380e3ff3172d6c8bd2e7cfd31cce977d2881b260e1f5bc089bf0b759b43
+  api:
+    <<: *runtime
+    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-api@${API_IMAGE_DIGEST:?set API_IMAGE_DIGEST}
     environment:
-      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
-      GF_USERS_ALLOW_SIGN_UP: "false"
+      NODE_ENV: production
+      API_HOST: 0.0.0.0
+      API_PORT: 8080
+      # Issuer, exactly <public origin>/api/auth (SEC-01): never derived from a request.
+      AUTH_BASE_URL: https://${NTAUTH_DOMAIN:?set NTAUTH_DOMAIN}/api/auth
+      TRUSTED_ORIGINS: https://${NTAUTH_DOMAIN}
+      OAUTH_CORS_ORIGINS: ${OAUTH_CORS_ORIGINS:-}
+      # Only Caddy (fixed address on the edge network) may set X-Forwarded-For (SEC-32).
+      TRUSTED_PROXY_CIDRS: 10.89.0.2/32
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      DATABASE_URL_FILE: /run/secrets/database_url
+      REDIS_URL_FILE: /run/secrets/redis_url
+      BETTER_AUTH_SECRETS_FILE: /run/secrets/better_auth_secrets
+      DATA_ENCRYPTION_KEYS_FILE: /run/secrets/data_encryption_keys
     secrets:
-      - grafana_admin_password
+      - database_url
+      - redis_url
+      - better_auth_secrets
+      - data_encryption_keys
     expose:
-      - "3000"
+      - "8080"
     networks:
       - data
       - edge
-    volumes:
-      - ./deploy/observability/grafana:/etc/grafana/provisioning:ro
-      - grafana-data:/var/lib/grafana
     depends_on:
-      prometheus:
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget --spider http://localhost:3000/api/health"]
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:8080/ready"]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 20s
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
+    mem_limit: 512m
+    # Sized by the SEC-16 load test: one JavaScript thread, plus scrypt on the thread pool.
+    cpus: 2
+
+  worker:
+    <<: *runtime
+    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-worker@${WORKER_IMAGE_DIGEST:?set WORKER_IMAGE_DIGEST}
+    environment:
+      NODE_ENV: production
+      WORKER_HOST: 0.0.0.0
+      WORKER_PORT: 8081
+      DATABASE_URL_FILE: /run/secrets/database_url
+      DATA_ENCRYPTION_KEYS_FILE: /run/secrets/data_encryption_keys
+      SMTP_HOST: ${SMTP_HOST:?set SMTP_HOST}
+      # 587 with mandatory STARTTLS, or SMTP_SECURE=true for implicit TLS on 465. Plain SMTP
+      # (SMTP_ALLOW_INSECURE) is refused under NODE_ENV=production.
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+      SMTP_FROM: ${SMTP_FROM:?set SMTP_FROM}
+      JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-30}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
+    secrets:
+      - database_url
+      - data_encryption_keys
+      - smtp_password
+    expose:
+      - "8081"
+    networks:
+      - data
+      # Outbound SMTP only: the worker serves /health, /ready and /metrics on the data network.
+      - egress
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:8081/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    mem_limit: 256m
+    cpus: 0.5
+
+  web:
+    <<: *runtime
+    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-web@${WEB_IMAGE_DIGEST:?set WEB_IMAGE_DIGEST}
+    environment:
+      NODE_ENV: production
+      NITRO_HOST: 0.0.0.0
+      NITRO_PORT: 3000
+      # Server-side rendering calls the API directly; the browser stays on the public origin.
+      NUXT_API_BASE_URL: http://api:8080
+      NUXT_PUBLIC_ORIGIN: https://${NTAUTH_DOMAIN}
+    expose:
+      - "3000"
+    networks:
+      - edge
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:3000/signed-out"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
     mem_limit: 384m
     cpus: 0.75
+
+  # Reverse proxy (SEC-33): /api/* and /.well-known/* to the API, everything else to Nuxt, /metrics
+  # refused, X-Forwarded-* overwritten. Configuration in deploy/caddy/Caddyfile.
+  proxy:
+    image: caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
+    environment:
+      NTAUTH_DOMAIN: ${NTAUTH_DOMAIN}
+      CADDY_TLS: ${CADDY_TLS:?set CADDY_TLS to the ACME email, or internal}
+    ports:
+      - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTPS_PORT:-443}:443"
+      - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        ipv4_address: 10.89.0.2
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    mem_limit: 128m
+    # 0.5 CPU was the ceiling under the local load test of 2026-12-26 (TLS termination).
+    cpus: 1
+
+  # Monitoring (docs/operations/alerts.md). Prometheus scrapes the API, the worker and the node
+  # exporter on the internal `data` network and evaluates deploy/observability/alerts.yml;
+  # Alertmanager sends the alerts to ntfy, the only one with outbound access (`egress`). None of
+  # them publishes a port or is routed by Caddy (SEC-33).
+  prometheus:
+    <<: *runtime
+    image: prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Whichever limit comes first: the oldest blocks are deleted.
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-1GB}
+      - --web.listen-address=:9090
+      # Base of the "Source" link in notifications: internal, never routed.
+      - --web.external-url=http://prometheus:9090/
+    volumes:
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    expose:
+      - "9090"
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 512m
+    cpus: 0.5
+
+  alertmanager:
+    <<: *runtime
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      # Notification log and silences, kept 5 days.
+      - --storage.path=/alertmanager
+      - --data.retention=120h
+      - --web.listen-address=:9093
+      # Single instance: no gossip listener.
+      - --cluster.listen-address=
+    secrets:
+      - ntfy_url
+      - ntfy_token
+      - watchdog_url
+    volumes:
+      - ./deploy/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    expose:
+      - "9093"
+    networks:
+      - data
+      # Outbound HTTPS to ntfy and to the dead man's switch.
+      - egress
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9093/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    mem_limit: 128m
+    cpus: 0.25
+
+  # Only the textfile collector, for ntauth_backup_last_success_timestamp_seconds written on the host
+  # by deploy/scripts/backup-postgres.sh (NTAuthBackupMissing, docs/operations/backups.md). It runs
+  # here rather than on the host because `data` is internal: Prometheus could not reach the host.
+  node-exporter:
+    <<: *runtime
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    user: "65534:65534"
+    command:
+      - --collector.disable-defaults
+      - --collector.textfile
+      - --collector.textfile.directory=/textfile
+      - --web.listen-address=:9100
+    volumes:
+      # Must exist (created by the first deployment, writable by the backup account): Docker would
+      # otherwise create it as root and the backup could never write its metric.
+      - type: bind
+        source: ${NODE_EXPORTER_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}
+        target: /textfile
+        read_only: true
+        bind:
+          create_host_path: false
+    expose:
+      - "9100"
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 64m
+    cpus: 0.1
 
 networks:
   data:
     internal: true
   edge:
-    external: true
-    name: ${EDGE_NETWORK:-proxy}
-
-secrets:
-  bootstrap_admin_password:
-    file: ${NTAUTH_BOOTSTRAP_ADMIN_PASSWORD_FILE:-./deploy/secrets/bootstrap-admin-password}
-  better_auth_secret:
-    file: ${BETTER_AUTH_SECRET_FILE:-./deploy/secrets/better-auth-secret}
-  database_url:
-    file: ${DATABASE_URL_FILE:-./deploy/secrets/database-url}
-  postgres_password:
-    file: ${POSTGRES_PASSWORD_FILE:-./deploy/secrets/postgres-password}
-  smtp_password:
-    file: ${SMTP_PASSWORD_FILE:-./deploy/secrets/smtp-password}
-  grafana_admin_password:
-    file: ${GRAFANA_ADMIN_PASSWORD_FILE:-./deploy/secrets/grafana-admin-password}
+    ipam:
+      config:
+        # Dynamic addresses come from the upper half, so the proxy's fixed 10.89.0.2 is always free.
+        - subnet: 10.89.0.0/24
+          ip_range: 10.89.0.128/25
+          gateway: 10.89.0.1
+  egress:
 
 volumes:
   postgres-data:
-  redis-data:
-  alertmanager-data:
-  grafana-data:
+  caddy-data:
+  caddy-config:
   prometheus-data:
+  alertmanager-data:
+
+secrets:
+  database_url:
+    file: ./deploy/secrets/database_url
+  redis_url:
+    file: ./deploy/secrets/redis_url
+  postgres_password:
+    file: ./deploy/secrets/postgres_password
+  redis_password:
+    file: ./deploy/secrets/redis_password
+  better_auth_secrets:
+    file: ./deploy/secrets/better_auth_secrets
+  data_encryption_keys:
+    file: ./deploy/secrets/data_encryption_keys
+  smtp_password:
+    file: ./deploy/secrets/smtp_password
+  ntfy_url:
+    file: ./deploy/secrets/ntfy_url
+  ntfy_token:
+    file: ./deploy/secrets/ntfy_token
+  watchdog_url:
+    file: ./deploy/secrets/watchdog_url

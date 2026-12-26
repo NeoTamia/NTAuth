@@ -1,0 +1,78 @@
+# promtool unit tests of alerts.yml (docs/operations/alerts.md#validation):
+# docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" \
+#   prom/prometheus:v3.13.7 test rules /etc/prometheus/alerts.test.yml
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+
+tests:
+  # NTAUTH-130: one backup at t=0, none after. The alert is pending once the backup is 26 hours old
+  # and fires 30 minutes later.
+  - interval: 5m
+    input_series:
+      - series: 'ntauth_backup_last_success_timestamp_seconds{job="node", instance="host"}'
+        values: "0x400"
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: NTAuthBackupMissing
+        exp_alerts: []
+      - eval_time: 26h25m
+        alertname: NTAuthBackupMissing
+        exp_alerts: []
+      - eval_time: 26h35m
+        alertname: NTAuthBackupMissing
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: No successful database backup for more than 26 hours
+              runbook: docs/operations/alerts.md#sauvegardes
+
+  # Daily backups (t=0, then t=24h): never older than 26 hours, never firing.
+  - interval: 5m
+    input_series:
+      - series: 'ntauth_backup_last_success_timestamp_seconds{job="node", instance="host"}'
+        values: "0x288 86400x300"
+    alert_rule_test:
+      - eval_time: 27h
+        alertname: NTAuthBackupMissing
+        exp_alerts: []
+      - eval_time: 49h
+        alertname: NTAuthBackupMissing
+        exp_alerts: []
+
+  # The metric was never written (timer not installed, BACKUP_METRICS_FILE unset, node exporter not
+  # scraped): the alert fires after 30 minutes instead of staying silent.
+  - interval: 5m
+    input_series:
+      - series: 'up{job="node", instance="host"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NTAuthBackupMissing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: NTAuthBackupMissing
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: No successful database backup for more than 26 hours
+              runbook: docs/operations/alerts.md#sauvegardes
+
+  # NTAUTH-143: Watchdog fires from the first evaluation and never stops, without any input series.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: Always firing, proves that the alerting pipeline works (dead man's switch)
+              runbook: docs/operations/alerts.md#veille-externe
+      - eval_time: 72h
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: Always firing, proves that the alerting pipeline works (dead man's switch)
+              runbook: docs/operations/alerts.md#veille-externe

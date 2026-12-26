@@ -1,0 +1,13 @@
+# Runs ntauth-backup.service once a day (RPO 24 h). `Persistent` catches up a run missed while the
+# host was down; NTAuthBackupMissing fires if no backup succeeded for 26 hours.
+[Unit]
+Description=Daily NTAuth database backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

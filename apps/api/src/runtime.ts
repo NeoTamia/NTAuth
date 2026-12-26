@@ -1,190 +1,127 @@
-import { createDatabase } from "@neotamia/db";
-import { createStructuredLogger } from "@neotamia/observability";
-import { createClient } from "redis";
+// Builds every dependency of the API from a validated environment. Used by index.ts and by the
+// integration tests, so both run the same composition.
+import { createDatabase, type DatabaseConnection } from "@neotamia/ntauth-database";
+import { createLogger, MetricsRegistry, type Logger } from "@neotamia/ntauth-observability";
+import { sql } from "drizzle-orm";
+import { createApp, type App } from "./app";
+import type { RedisClient } from "bun";
+import type { AccessTokenVerifier } from "./auth/access-token";
+import { createAuth, type Auth } from "./auth/better-auth";
+import { createNTAuthAccessTokenVerifier, createOAuthExtension } from "./auth/oauth";
+import type { ApiEnv } from "./env";
+import { createGuards } from "./http/guards";
+import { systemClock, type Clock } from "./http/request-context";
+import { createIamInvalidation } from "./iam/cache";
+import { createRedis, isRedisReady, keepRedisConnected } from "./redis";
+import {
+  createRateLimitRules,
+  createFallbackRateLimitStore,
+  createMemoryRateLimitStore,
+  createRateLimiter,
+  createRedisRateLimitStore,
+  type RateLimitRule,
+} from "./security/rate-limit";
 
-import type { ApiEnvironment } from "@neotamia/config";
-import type { ReadinessChecks } from "./app";
-import { createAuditEventRoutes } from "./audit-events";
-import { createAuth } from "./auth/auth";
-import { createAuditedAuthHandler } from "./auth/audited-handler";
-import { createDiscoveryRoutes } from "./auth/discovery";
-import { createEffectivePolicyRoutes } from "./effective-policies";
-import { createEmailVerificationRoutes } from "./email-verification";
-import { createInvitationRoutes } from "./invitations";
-import { createIamAttachmentRoutes } from "./iam-attachments";
-import { createIamCatalogRoutes } from "./iam-catalog";
-import { createIamPermissionCache } from "./iam-cache";
-import { createIamPolicyRoutes } from "./iam-policies";
-import { createMfaRoutes } from "./mfa";
-import { createOrganizationRoutes } from "./organizations";
-import { createPasswordRoutes } from "./passwords";
-import { createRedisRateLimitStore, createRequestRateLimiter } from "./rate-limit";
-import { createApiObservability } from "./observability";
-import { createSigningKeyRoutes } from "./signing-keys";
-import { createServiceGrantRoutes } from "./service-grants";
-import { createUserRoutes } from "./users";
+export interface RuntimeOverrides {
+  clock?: Clock;
+  logger?: Logger;
+  peerAddress?: (request: Request) => string | undefined;
+  rateLimitRules?: readonly RateLimitRule[];
+  accessTokenVerifier?: AccessTokenVerifier;
+  onQuery?: (query: string) => void;
+}
 
-export function createRuntime(environment: ApiEnvironment) {
-  const logger = createStructuredLogger("api");
-  const observability = createApiObservability({ logger });
-  const database = createDatabase(environment.DATABASE_URL, { max: 5 });
-  const redis = createClient({
-    socket: {
-      connectTimeout: 1_000,
-      reconnectStrategy: false,
-    },
-    url: environment.REDIS_URL,
+export interface Runtime {
+  app: App;
+  auth: Auth;
+  connection: DatabaseConnection;
+  redis: RedisClient;
+  logger: Logger;
+  metrics: MetricsRegistry;
+  close(): Promise<void>;
+}
+
+export function createRuntime(env: ApiEnv, overrides: RuntimeOverrides = {}): Runtime {
+  const connection: DatabaseConnection = createDatabase(env.databaseUrl, {
+    max: env.databasePoolMax,
+    ...(overrides.onQuery ? { onQuery: overrides.onQuery } : {}),
   });
-  let redisConnection: Promise<void> | undefined;
-
-  // Availability is exposed through /ready; Redis errors must not crash the process.
-  redis.on("error", (error) =>
-    logger.log("error", "redis_connection_error", { error_name: error.name }),
+  const { db } = connection;
+  const redis = createRedis(env.redisUrl);
+  const clock = overrides.clock ?? systemClock;
+  const logger = overrides.logger ?? createLogger("api");
+  const metrics = new MetricsRegistry();
+  const stopRedisWatchdog = keepRedisConnected(redis, () => logger.warn("redis.unavailable"));
+  const extension = createOAuthExtension();
+  const auth: Auth = createAuth({
+    db,
+    authBaseUrl: env.authBaseUrl,
+    secrets: env.betterAuthSecrets,
+    trustedOrigins: env.trustedOrigins,
+    production: env.nodeEnv === "production",
+    extension,
+  });
+  const store = createFallbackRateLimitStore(
+    createRedisRateLimitStore(redis),
+    createMemoryRateLimitStore(),
+    degraded => {
+      logger.warn("rate_limit.degraded", { degraded });
+      metrics.set(
+        "ntauth_rate_limit_degraded",
+        "1 while rate limits run on the in-memory fallback",
+        {},
+        degraded ? 1 : 0
+      );
+    }
   );
 
-  const auth = createAuth({
-    baseURL: environment.AUTH_BASE_URL,
-    connection: database,
-    database: database.db,
-    secret: environment.BETTER_AUTH_SECRET,
-    secureCookies: environment.NODE_ENV === "production",
-    trustedProxies: environment.TRUSTED_PROXY_CIDRS,
-    trustedOrigins: environment.CORS_ORIGINS,
-  });
-  const policyCache = createIamPermissionCache({ client: redis, connect: connectRedis, database });
-  const requestLimiter = environment.RATE_LIMIT_ENABLED
-    ? createRequestRateLimiter({
-        configuration: {
-          lockoutSeconds: environment.RATE_LIMIT_LOCKOUT_SECONDS,
-          lockoutThreshold: environment.RATE_LIMIT_LOCKOUT_THRESHOLD,
-          loginMax: environment.RATE_LIMIT_LOGIN_MAX,
-          loginWindowSeconds: environment.RATE_LIMIT_LOGIN_WINDOW_SECONDS,
-          oauthMax: environment.RATE_LIMIT_OAUTH_MAX,
-          oauthWindowSeconds: environment.RATE_LIMIT_OAUTH_WINDOW_SECONDS,
-          recoveryMax: environment.RATE_LIMIT_RECOVERY_MAX,
-          recoveryWindowSeconds: environment.RATE_LIMIT_RECOVERY_WINDOW_SECONDS,
-        },
-        keySecret: environment.BETTER_AUTH_SECRET,
-        store: createRedisRateLimitStore({ client: redis, connect: connectRedis }),
-        trustProxyHeaders: environment.TRUSTED_PROXY_CIDRS.length > 0,
-      })
-    : undefined;
-  const authHandler = createAuditedAuthHandler(auth, database);
-  const auditEventRoutes = createAuditEventRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
+  const app = createApp({
+    db,
     auth,
-    database,
+    guards: createGuards({ auth, db, clock }),
+    clock,
+    keyring: env.keyring,
+    redis,
+    logger,
+    metrics,
+    authBaseUrl: env.authBaseUrl,
+    publicOrigin: env.publicOrigin,
+    iamInvalidation: createIamInvalidation(redis, { logger }),
+    // Lot L4 verifier (SEC-01, SEC-14): keys in memory, issuer fixed to AUTH_BASE_URL, one SQL query.
+    accessTokenVerifier:
+      overrides.accessTokenVerifier ?? createNTAuthAccessTokenVerifier({ db, issuer: env.authBaseUrl, clock }),
+    trustedOrigins: env.trustedOrigins,
+    oauthCorsOrigins: env.oauthCorsOrigins,
+    trustedProxies: env.trustedProxies,
+    rateLimiter: createRateLimiter({
+      store,
+      rules: overrides.rateLimitRules ?? createRateLimitRules({ secureCookies: env.nodeEnv === "production" }),
+      enabled: env.rateLimit.enabled,
+      overrides: env.rateLimit.overrides,
+    }),
+    authPaths: extension.authPaths,
+    openApiEnabled: env.openApiEnabled,
+    readiness: async () => ({
+      database: await db
+        .execute(sql`select 1`)
+        .then(() => true)
+        .catch(() => false),
+      redis: await isRedisReady(redis),
+    }),
+    ...(overrides.peerAddress ? { peerAddress: overrides.peerAddress } : {}),
   });
-  const discoveryRoutes = createDiscoveryRoutes(auth);
-  const invitationRoutes = createInvitationRoutes({
-    acceptInvitationURL: `${environment.CORS_ORIGINS[0]}/auth/accept-invitation`,
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-  });
-  const iamCatalogRoutes = createIamCatalogRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-  });
-  const iamAttachmentRoutes = createIamAttachmentRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-    policyCache,
-  });
-  const iamPolicyRoutes = createIamPolicyRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-    policyCache,
-  });
-  const emailVerificationRoutes = createEmailVerificationRoutes({
-    database,
-    verificationURL: `${environment.CORS_ORIGINS[0]}/auth/verify-email`,
-  });
-  const effectivePolicyRoutes = createEffectivePolicyRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-    policyCache,
-  });
-  const userRoutes = createUserRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-  });
-  const mfaRoutes = createMfaRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-  });
-  const passwordRoutes = createPasswordRoutes({
-    auth,
-    database,
-    resetPasswordURL: `${environment.CORS_ORIGINS[0]}/auth/reset-password`,
-  });
-  const organizationRoutes = createOrganizationRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-  });
-  const signingKeyRoutes = createSigningKeyRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-  });
-  const serviceGrantRoutes = createServiceGrantRoutes({
-    applicationSecret: environment.BETTER_AUTH_SECRET,
-    auth,
-    database,
-    policyCache,
-  });
-
-  async function connectRedis() {
-    if (redis.isOpen) return;
-    redisConnection ??= redis.connect().then(() => undefined);
-
-    try {
-      await redisConnection;
-    } finally {
-      redisConnection = undefined;
-    }
-  }
-
-  const readiness: ReadinessChecks = {
-    postgres: () => database.ping(),
-    redis: async () => {
-      await connectRedis();
-      await redis.ping();
-    },
-  };
 
   return {
+    app,
     auth,
-    authHandler,
-    auditEventRoutes,
-    discoveryRoutes,
-    effectivePolicyRoutes,
-    emailVerificationRoutes,
-    invitationRoutes,
-    iamAttachmentRoutes,
-    iamCatalogRoutes,
-    iamPolicyRoutes,
-    mfaRoutes,
-    organizationRoutes,
-    observability,
-    passwordRoutes,
-    readiness,
-    requestLimiter,
-    signingKeyRoutes,
-    serviceGrantRoutes,
-    userRoutes,
-    async close() {
-      const closures: Promise<unknown>[] = [database.close()];
-
-      if (redis.isOpen) closures.push(redis.quit());
-      await Promise.allSettled(closures);
+    connection,
+    redis,
+    logger,
+    metrics,
+    async close(): Promise<void> {
+      stopRedisWatchdog();
+      redis.close();
+      await connection.client.end({ timeout: 5 });
     },
   };
 }

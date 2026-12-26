@@ -1,0 +1,37 @@
+# Nook workspace for the Turbo runner: `bun run dev` starts Turbo through
+# `nook-run --runner`, and each app's `dev` script joins the session through
+# `nook-run`. Each app keeps its own nook.toml for a standalone `bun run dev`.
+# Local URLs: https://web.ntauth.localhost, https://api.ntauth.localhost,
+# https://worker.ntauth.localhost.
+format_version = 2
+name = "ntauth"
+
+[[apps]]
+id = "api"
+dir = "apps/api"
+
+[apps.env]
+# The browser only talks to the web origin: Nitro proxies /api/** and /.well-known/** to the API,
+# so the issuer and the trusted origin are the web URL. Nook rejects cyclic references and the web
+# app already references the API, so these stay literal (override them in nook.local.toml for an
+# isolated worktree).
+AUTH_BASE_URL = "https://web.ntauth.localhost/api/auth"
+TRUSTED_ORIGINS = "https://web.ntauth.localhost"
+
+[[apps]]
+id = "web"
+dir = "apps/web"
+
+[apps.env]
+# Server-side rendering and the dev proxy call the API directly.
+NUXT_API_BASE_URL = "${api.upstream}"
+NUXT_PUBLIC_ORIGIN = "https://web.ntauth.localhost"
+
+[[apps]]
+id = "worker"
+dir = "apps/worker"
+
+[apps.env]
+# The shared Mailpit (127.0.0.1:1025) has no TLS: plain SMTP is a development-only opt-in, refused
+# under NODE_ENV=production (V2-02). Without it the worker requires STARTTLS.
+SMTP_ALLOW_INSECURE = "true"

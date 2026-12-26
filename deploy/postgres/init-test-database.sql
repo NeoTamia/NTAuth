@@ -1,1 +1,1 @@
-CREATE DATABASE ntauth_test;
+CREATE DATABASE ntauth_test OWNER ntauth;

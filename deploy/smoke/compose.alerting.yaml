@@ -1,0 +1,45 @@
+# Overrides for the local alerting drill (deploy/scripts/alerting-drill.sh, NTAUTH-142), on top of
+# compose.production.yaml and compose.smoke.yaml. Never part of a deployment:
+# - a throwaway ntfy server (access control on, deny-all) on the `egress` network, serving HTTPS with
+#   a certificate from a throwaway CA (DRILL_TLS_DIR), so Alertmanager posts over TLS with a Bearer
+#   token as it would to the real server; its HTTPS port is published on 127.0.0.1 for the reader;
+# - Alertmanager trusts that CA only;
+# - Prometheus loads a copy of alerts.yml whose `for` durations are shortened (DRILL_RULES_DIR): the
+#   expressions, labels and annotations are the production ones, the durations are covered by
+#   alerts.test.yml.
+services:
+  ntfy:
+    image: binwiederhier/ntfy:v2.39.0@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
+    command: [serve]
+    environment:
+      NTFY_BASE_URL: https://ntfy
+      NTFY_LISTEN_HTTP: :80
+      NTFY_LISTEN_HTTPS: :443
+      NTFY_CERT_FILE: /etc/drill/ntfy.crt
+      NTFY_KEY_FILE: /etc/drill/ntfy.key
+      NTFY_AUTH_FILE: /var/lib/ntfy/auth.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      NTFY_CACHE_FILE: /var/lib/ntfy/cache.db
+    volumes:
+      - ${DRILL_TLS_DIR:?}:/etc/drill:ro
+    tmpfs:
+      - /var/lib/ntfy
+    networks:
+      - egress
+    ports:
+      - 127.0.0.1:${DRILL_NTFY_PORT:?}:443
+    healthcheck:
+      test: ["CMD-SHELL", 'wget -qO- http://localhost/v1/health | grep -q ''"healthy":true''']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  alertmanager:
+    environment:
+      SSL_CERT_FILE: /etc/drill/ca.crt
+    volumes:
+      - ${DRILL_TLS_DIR}/ca.crt:/etc/drill/ca.crt:ro
+
+  prometheus:
+    volumes:
+      - ${DRILL_RULES_DIR:?}/alerts.yml:/etc/prometheus/alerts.yml:ro

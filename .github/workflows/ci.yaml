@@ -2,47 +2,9 @@ name: CI
 
 on:
   pull_request:
-    paths:
-      - ".github/workflows/**"
-      - ".release-please-manifest.json"
-      - ".npmrc"
-      - ".oxfmtrc.json"
-      - ".oxlintrc.json"
-      - "Dockerfile"
-      - "apps/**"
-      - "bun.lock"
-      - "compose*.yaml"
-      - "deploy/**"
-      - "examples/**"
-      - "package.json"
-      - "packages/**"
-      - "playwright.config.ts"
-      - "release-please-config.json"
-      - "tooling/**"
-      - "tsconfig.json"
-      - "turbo.json"
+    branches: [dev, main, rewrite/v2]
   push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/**"
-      - ".release-please-manifest.json"
-      - ".npmrc"
-      - ".oxfmtrc.json"
-      - ".oxlintrc.json"
-      - "Dockerfile"
-      - "apps/**"
-      - "bun.lock"
-      - "compose*.yaml"
-      - "deploy/**"
-      - "examples/**"
-      - "package.json"
-      - "packages/**"
-      - "playwright.config.ts"
-      - "release-please-config.json"
-      - "tooling/**"
-      - "tsconfig.json"
-      - "turbo.json"
+    branches: [dev, main, rewrite/v2]
 
 permissions:
   contents: read
@@ -51,71 +13,55 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Throwaway credentials for the CI service containers only.
+env:
+  TEST_DATABASE_URL: postgres://ntauth:ntauth@127.0.0.1:5432/ntauth_test
+  TEST_REDIS_URL: redis://127.0.0.1:6379/1
+
 jobs:
-  validate:
-    name: Validate
-    runs-on: ubuntu-24.04
+  quality:
+    name: Quality, unit tests and builds
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
-
-    services:
-      postgres:
-        image: postgres:18.4-trixie@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
-        env:
-          POSTGRES_DB: ntauth_test
-          POSTGRES_PASSWORD: ntauth
-          POSTGRES_USER: ntauth
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ntauth -d ntauth_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:8.10.0-alpine3.23@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    env:
-      DATABASE_URL: postgres://ntauth:ntauth@127.0.0.1:5432/ntauth_test
-      REDIS_URL: redis://127.0.0.1:6379
-      TEST_DATABASE_URL: postgres://ntauth:ntauth@127.0.0.1:5432/ntauth_test
-
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.3.14
-
-      - name: Restore Bun download cache
+          bun-version: 1.5.0
+      - name: Restore Bun and Turbo caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.bun/install/cache
             .turbo
-          key: ${{ runner.os }}-bun-1.3.14-turbo-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-bun-1.5.0-turbo-${{ hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-bun-1.3.14-turbo-${{ hashFiles('bun.lock') }}-
+            ${{ runner.os }}-bun-1.5.0-turbo-${{ hashFiles('bun.lock') }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run check
 
-      - name: Install exact dependencies
-        run: bun install --frozen-lockfile
+  schema-drift:
+    name: Schema drift (SEC-10)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      # drizzle-kit must find nothing to generate: every schema change ships with its migration.
+      - run: bun run db:generate
+      - run: git status --porcelain packages/database/migrations && git diff --exit-code packages/database/migrations
+      - name: Reject untracked migrations
+        run: test -z "$(git status --porcelain --untracked-files=all packages/database/migrations)"
 
-      - name: Validate formatting, lint, types, tests, and builds
-        run: bun run check
-
-  e2e:
-    name: Browser E2E
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-
+  integration:
+    name: PostgreSQL and Redis integration
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:18.4-trixie@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
@@ -131,7 +77,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:8.10.0-alpine3.23@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241
+        image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
         ports:
           - 6379:6379
         options: >-
@@ -139,43 +85,99 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-
-    env:
-      DATABASE_URL: postgres://ntauth:ntauth@127.0.0.1:5432/ntauth_test
-      REDIS_URL: redis://127.0.0.1:6379
-      TEST_DATABASE_URL: postgres://ntauth:ntauth@127.0.0.1:5432/ntauth_test
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run test:integration
 
-      - name: Restore Bun download cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+  e2e:
+    name: Browser E2E
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.4-trixie@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+        env:
+          POSTGRES_DB: ntauth_test
+          POSTGRES_PASSWORD: ntauth
+          POSTGRES_USER: ntauth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ntauth -d ntauth_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+        ports:
+          - 6379:6379
+      # The P3 and P4 journeys read the real invitation and reset emails (SMTP 1025, API 8025),
+      # like the shared Mailpit used in development. Plain SMTP: playwright.config.ts sets
+      # SMTP_ALLOW_INSECURE=true for the E2E worker (NODE_ENV=test), never production.
+      mailpit:
+        image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+        ports:
+          - 1025:1025
+          - 8025:8025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-1.3.14-e2e-${{ hashFiles('bun.lock') }}
-
-      - name: Install exact dependencies
-        run: bun install --frozen-lockfile
-
-      - id: playwright-cache
-        name: Restore Chromium cache
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - name: Restore Chromium cache
+        id: playwright-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-1.61.1-chromium
-
-      - name: Install Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
+          key: ${{ runner.os }}-playwright-1.66.1-chromium
+      - if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: bunx playwright install chromium
+      - run: bunx playwright install-deps chromium
+      - run: bun run test:e2e
+      - name: Upload browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results-${{ github.run_id }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
 
-      - name: Install Chromium system dependencies
-        run: bunx playwright install-deps chromium
-
-      - name: Exercise critical browser journeys
-        run: bun run test:e2e
+  operations:
+    name: Alert rules, backup and release tooling
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Check and unit test the Prometheus rules
+        run: |
+          promtool() {
+            docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" \
+              prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9 "$@"
+          }
+          promtool check config /etc/prometheus/prometheus.yml
+          promtool check rules /etc/prometheus/alerts.yml
+          promtool test rules /etc/prometheus/alerts.test.yml
+      - name: Check the Alertmanager configuration and its routes
+        run: |
+          amtool() {
+            docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/etc/alertmanager:ro" \
+              prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36 "$@"
+          }
+          amtool check-config /etc/alertmanager/alertmanager.yml
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=critical)" = ntfy-critical
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=warning)" = ntfy
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml alertname=Watchdog severity=none)" = watchdog
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml alertname=NTAuthApiDown severity=critical)" = ntfy-critical
+      # Backup script with stand-ins for docker and gpg (the metric NTAuthBackupMissing reads), and
+      # the selection and checks of the npm release.
+      - run: bun test tooling/operations tooling/release

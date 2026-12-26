@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { evaluatePolicyConditions } from "@/conditions";
-import { validatePolicyDocument, type PolicyStatement } from "@/iam";
+import { evaluatePolicyConditions } from "@/index";
+import { validatePolicyDocument, type PolicyStatement } from "@/index";
 
 const context = {
   organization: { id: "org_123", role: "member", slug: "acme" },
@@ -46,7 +46,7 @@ describe("IAM V1 conditions", () => {
           "user.email": "alice+*@example.test",
         },
         StringNotEquals: { "service.environment": ["test", "development"] },
-      }),
+      })
     ).toBe(true);
   });
 
@@ -60,29 +60,21 @@ describe("IAM V1 conditions", () => {
     expect(matches({ StringEquals: { "organization.id": "other" } })).toBe(false);
     expect(matches({ StringNotEquals: { "organization.role": "member" } })).toBe(false);
     expect(matches({ Bool: { "user.email_verified": false } })).toBe(false);
-    expect(
-      evaluatePolicyConditions(
-        { StringEquals: { "organization.slug": "acme" } },
-        { organization: {} },
-      ),
-    ).toBe(false);
+    expect(evaluatePolicyConditions({ StringEquals: { "organization.slug": "acme" } }, { organization: {} })).toBe(
+      false
+    );
     expect(matches({ Unknown: { "user.id": "user_alice" } } as never)).toBe(false);
     expect(matches({ StringEquals: {} })).toBe(false);
   });
 
   test("accepts no conditions and rejects undeclared or mistyped variables at validation", () => {
     expect(matches(undefined)).toBe(true);
-    expect(
-      validatePolicyDocument(policyWithConditions({ StringEquals: { "request.ip": "127.0.0.1" } }))
-        .ok,
-    ).toBe(false);
-    expect(
-      validatePolicyDocument(policyWithConditions({ Bool: { "organization.id": true } })).ok,
-    ).toBe(false);
-    expect(
-      validatePolicyDocument(
-        policyWithConditions({ StringEquals: { "user.email_verified": "true" } }),
-      ).ok,
-    ).toBe(false);
+    expect(validatePolicyDocument(policyWithConditions({ StringEquals: { "request.ip": "127.0.0.1" } })).ok).toBe(
+      false
+    );
+    expect(validatePolicyDocument(policyWithConditions({ Bool: { "organization.id": true } })).ok).toBe(false);
+    expect(validatePolicyDocument(policyWithConditions({ StringEquals: { "user.email_verified": "true" } })).ok).toBe(
+      false
+    );
   });
 });

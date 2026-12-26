@@ -1,91 +1,160 @@
 name: OCI images
 
 on:
+  pull_request:
+    branches: [dev, main, rewrite/v2]
   workflow_dispatch:
   push:
-    branches:
-      - main
-    paths:
-      - ".dockerignore"
-      - ".github/workflows/oci.yaml"
-      - ".npmrc"
-      - "Dockerfile"
-      - "apps/**"
-      - "bun.lock"
-      - "package.json"
-      - "packages/**"
-      - "tsconfig.json"
-      - "turbo.json"
+    # Release Please tags each component on its own (api-v1.2.0, web-v0.4.0). Only the app whose
+    # tag was pushed is published; package tags (permissions-v*, elysia-auth-v*) publish no image.
+    tags: ["api-v*", "web-v*", "worker-v*"]
 
 permissions:
   contents: read
-  id-token: write
-  packages: write
 
 concurrency:
   group: oci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  quality:
+    name: Validate publication source
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+
+  plan:
+    name: Select images
+    runs-on: ubuntu-26.04
+    outputs:
+      targets: ${{ steps.targets.outputs.value }}
+    steps:
+      - id: targets
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "value=[\"${GITHUB_REF_NAME%%-v*}\"]" >> "$GITHUB_OUTPUT"
+          else
+            echo 'value=["api", "web", "worker"]' >> "$GITHUB_OUTPUT"
+          fi
+
   publish:
-    name: Build, scan and publish ${{ matrix.target }}
-    runs-on: ubuntu-24.04
+    needs: [quality, plan]
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing (cosign) and the SBOM attestation.
+      id-token: write
+    name: Build, scan, publish and sign ${{ matrix.target }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        target: [api, migrate, web, worker]
-
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
     steps:
-      - name: Check out immutable source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
-
-      - name: Build local scan candidate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+      - name: Compute image name
+        id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: echo "name=ghcr.io/${REPOSITORY,,}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+      - name: Build scan candidate
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           cache-from: type=gha,scope=${{ matrix.target }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}
           context: .
+          file: docker/Dockerfile
           load: true
           push: false
-          tags: ghcr.io/neotamia/ntauth-${{ matrix.target }}:sha-${{ github.sha }}
+          tags: ${{ steps.image.outputs.name }}:scan
           target: ${{ matrix.target }}
-
-      - name: Reject critical or high image vulnerabilities
+      - name: Reject high or critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           exit-code: "1"
           format: table
           ignore-unfixed: true
-          image-ref: ghcr.io/neotamia/ntauth-${{ matrix.target }}:sha-${{ github.sha }}
+          image-ref: ${{ steps.image.outputs.name }}:scan
           scanners: vuln,secret
           severity: CRITICAL,HIGH
-
-      - name: Log in to GHCR
+      - if: github.event_name != 'pull_request'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish immutable image with SBOM and provenance
+      - name: Compute immutable tags
+        if: github.event_name != 'pull_request'
+        id: tags
+        shell: bash
+        run: |
+          image="${{ steps.image.outputs.name }}"
+          tags="$image:sha-${GITHUB_SHA}"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#*-v}"
+            tags="$tags,$image:$version"
+            if [[ "$version" != *-* ]]; then
+              tags="$tags,$image:latest"
+            fi
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+          echo "value=$tags" >> "$GITHUB_OUTPUT"
+      - name: Publish with SBOM and provenance
+        if: github.event_name != 'pull_request'
         id: publish
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           cache-from: type=gha,scope=${{ matrix.target }}
           context: .
+          file: docker/Dockerfile
           labels: |
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           platforms: linux/amd64
           provenance: mode=max
           push: true
           sbom: true
-          tags: ghcr.io/neotamia/ntauth-${{ matrix.target }}:sha-${{ github.sha }}
+          tags: ${{ steps.tags.outputs.value }}
           target: ${{ matrix.target }}
-
-      - name: Record deployment digest
-        run: echo '${{ matrix.target }}=${{ steps.publish.outputs.digest }}' >> "$GITHUB_STEP_SUMMARY"
+      # TM-12: keyless signature through the job's GitHub OIDC identity (Sigstore Fulcio and Rekor, no
+      # key to keep). The SPDX SBOM BuildKit attached (`sbom: true`) is also attested, so that
+      # `cosign verify-attestation` checks it came from this workflow. Verified before the job ends.
+      - name: Install cosign
+        if: github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign the image and attest its SBOM
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.publish.outputs.digest }}
+          IDENTITY: ^${{ github.server_url }}/${{ github.repository }}/\.github/workflows/oci\.yaml@${{ github.ref }}$
+          ISSUER: https://token.actions.githubusercontent.com
+        shell: bash
+        run: |
+          docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM }}' \
+            | jq -e 'if has("SPDX") then .SPDX else .["linux/amd64"].SPDX end' > sbom.spdx.json
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
+          cosign verify --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE" > /dev/null
+          cosign verify-attestation --type spdxjson --certificate-identity-regexp "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" "$IMAGE" > /dev/null
+      - name: Keep the SBOM with the run
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.target }}-${{ github.sha }}
+          path: sbom.spdx.json
+          retention-days: 90
+      - if: github.event_name != 'pull_request'
+        run: echo '${{ matrix.target }}=${{ steps.publish.outputs.digest }} (signed, SBOM attested)' >> "$GITHUB_STEP_SUMMARY"

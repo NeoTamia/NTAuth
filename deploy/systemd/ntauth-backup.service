@@ -1,0 +1,37 @@
+# Daily encrypted backup of the NTAuth database, then pruning (docs/operations/backups.md).
+# Install: copy this file and ntauth-backup.timer to /etc/systemd/system, create
+# /etc/ntauth/backup.env from backup.env.example, then `systemctl enable --now ntauth-backup.timer`.
+# Paths assume the deployment checkout in /srv/ntauth; adjust WorkingDirectory, ExecStart* and
+# ReadWritePaths together if it lives elsewhere.
+[Unit]
+Description=NTAuth encrypted PostgreSQL backup
+Documentation=file:///srv/ntauth/docs/operations/backups.md
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# The account that owns /srv/ntauth and deploys it (it reads compose.production.yaml, its env file
+# and deploy/secrets for Compose), in the `docker` group, owner of BACKUP_DIR and GNUPGHOME. Not root.
+User=ntauth
+Group=ntauth
+SupplementaryGroups=docker
+WorkingDirectory=/srv/ntauth
+EnvironmentFile=/etc/ntauth/backup.env
+ExecStart=/srv/ntauth/deploy/scripts/backup-postgres.sh
+# Only after a successful backup: a failing run never deletes the previous dumps.
+ExecStartPost=/srv/ntauth/deploy/scripts/prune-backups.sh
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/srv/ntauth/backups /var/lib/ntauth/backup-gnupg /var/lib/node_exporter/textfile_collector

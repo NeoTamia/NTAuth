@@ -3,28 +3,44 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts"
+    }
+  },
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun",
-    "dev": "bun --watch src/index.ts",
+    "build": "bun build src/index.ts --outdir dist --target bun --dts && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
+    "dev": "nook-run -- bun --watch src/index.ts",
+    "dev:types": "bun build src/index.ts --outdir dist --target bun --dts --watch --no-clear-screen",
     "start": "bun dist/index.js",
-    "test": "bun test tests",
-    "typecheck": "tsc --noEmit"
+    "test:coverage": "bun test --coverage tests/unit tests/integration",
+    "test:integration": "bun test tests/integration",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
   },
   "dependencies": {
-    "@better-auth/oauth-provider": "1.6.26",
-    "@elysiajs/cors": "1.4.2",
-    "@neotamia/config": "workspace:*",
-    "@neotamia/db": "workspace:*",
-    "@neotamia/elysia-auth": "workspace:*",
-    "@neotamia/observability": "workspace:*",
+    "@better-auth/core": "catalog:",
+    "@better-auth/drizzle-adapter": "catalog:",
+    "@better-auth/oauth-provider": "catalog:",
+    "@better-auth/utils": "catalog:",
+    "@better-fetch/fetch": "catalog:",
+    "@elysia/openapi": "catalog:",
+    "@neotamia/ntauth-contracts": "workspace:*",
+    "@neotamia/ntauth-database": "workspace:*",
+    "@neotamia/ntauth-observability": "workspace:*",
     "@neotamia/permissions": "workspace:*",
-    "better-auth": "1.6.26",
-    "drizzle-orm": "0.45.2",
-    "elysia": "1.4.29",
-    "redis": "6.2.0"
+    "better-auth": "catalog:",
+    "better-call": "catalog:",
+    "drizzle-orm": "catalog:",
+    "elysia": "catalog:",
+    "jose": "catalog:",
+    "typebox": "catalog:"
   },
   "devDependencies": {
-    "@types/bun": "1.3.14",
-    "typescript": "6.0.3"
+    "@neotamia/ntauth-config": "workspace:*",
+    "@neotamia/ntauth-test-utils": "workspace:*",
+    "@neotamia/nook-run": "catalog:",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
   }
 }
