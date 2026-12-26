@@ -12,6 +12,9 @@
 #   PREFLIGHT_MIN_FREE_MB          4096, per filesystem (Docker data root, backups)
 #   PREFLIGHT_SKIP_SIGNATURES=yes  skip cosign, for images built locally; refused in production
 #   COSIGN_REPOSITORY  NeoTamia/NTAuth, the repository whose oci.yaml workflow signs the images
+#   IMAGE_VARIANT=infisical        api and worker images are ntauth-<app>-infisical (Coolify)
+#   PREFLIGHT_SCOPE=images         only the image checks: before setting the digests of a Coolify
+#                                  resource (deploy/README.md#coolify), the rest is Coolify's
 set -euo pipefail
 
 environment_file=${ENVIRONMENT_FILE:-deploy/production.env}
@@ -68,6 +71,12 @@ environment=${environment:-production}
 registry=$(env_value IMAGE_REGISTRY)
 [[ -n $registry ]] || fail 'IMAGE_REGISTRY is empty'
 declare -A digests=()
+declare -A image_name=([api]=ntauth-api [worker]=ntauth-worker [web]=ntauth-web)
+case ${IMAGE_VARIANT:-} in
+  '') ;;
+  infisical) image_name[api]=ntauth-api-infisical image_name[worker]=ntauth-worker-infisical ;;
+  *) fail "IMAGE_VARIANT must be empty or infisical, got '$IMAGE_VARIANT'" ;;
+esac
 for app in api worker web; do
   variable="${app^^}_IMAGE_DIGEST"
   digest=$(env_value "$variable")
@@ -92,7 +101,7 @@ elif ! command -v jq >/dev/null; then
 else
   issuer=https://token.actions.githubusercontent.com
   for app in "${!digests[@]}"; do
-    image="$registry/ntauth-$app@${digests[$app]}"
+    image="$registry/${image_name[$app]}@${digests[$app]}"
     # Only a release tag of this repository's OCI workflow (a branch build is signed too).
     identity="^https://github\\.com/${repository//./\\.}/\\.github/workflows/oci\\.yaml@refs/tags/$app-v"
     if ! cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" \
@@ -111,6 +120,12 @@ else
       tail -n 3 "$log" >&2
     fi
   done
+fi
+
+if [[ ${PREFLIGHT_SCOPE:-} == images ]]; then
+  ((errors == 0)) || { printf 'preflight failed: %d problem(s)\n' "$errors" >&2; exit 1; }
+  printf 'preflight=ok scope=images environment=%s\n' "$environment"
+  exit 0
 fi
 
 # --- Secrets ----------------------------------------------------------------------------------
@@ -217,7 +232,7 @@ docker_root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
 backup_fs=$backup_dir
 while [[ ! -e $backup_fs && $backup_fs != / && $backup_fs != . ]]; do backup_fs=$(dirname -- "$backup_fs"); done
 for path in ${docker_root:+"$docker_root"} "$backup_fs"; do
-  free_mb=$(df -Pm -- "$path" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  free_mb=$(df -Pm -- "$path" 2>/dev/null | awk 'NR == 2 { print $4 }' || true)
   if [[ -z $free_mb ]]; then
     fail "cannot read the free space of $path"
   elif ((free_mb < min_free_mb)); then

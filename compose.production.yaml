@@ -181,7 +181,8 @@ services:
     cpus: 0.75
 
   # Reverse proxy (SEC-33): /api/* and /.well-known/* to the API, everything else to Nuxt, /metrics
-  # refused, X-Forwarded-* overwritten. Configuration in deploy/caddy/Caddyfile.
+  # refused, X-Forwarded-* overwritten. Configuration in deploy/caddy/Caddyfile, routes in
+  # deploy/caddy/routes.caddy (shared with deploy/coolify/Caddyfile).
   proxy:
     image: caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
     environment:
@@ -191,7 +192,7 @@ services:
       - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTPS_PORT:-443}:443"
       - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTP_PORT:-80}:80"
     volumes:
-      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/caddy:/etc/caddy:ro
       - caddy-data:/data
       - caddy-config:/config
     networks:

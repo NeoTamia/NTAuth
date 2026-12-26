@@ -1,0 +1,138 @@
+# Coolify (or NTAcorn) variant of compose.production.yaml (NTAUTH-146, deploy/README.md#coolify).
+# Source of compose.coolify.yaml, which deploy/coolify/render.sh generates from both files: Coolify
+# reads one Compose file, deployed as is ("Raw" compose deployment). Changes from
+# compose.production.yaml:
+# - api and worker run the *-infisical images: their secrets come from Infisical (Universal Auth,
+#   one read-only machine identity each; projects ntauth-shared, then ntauth-api or ntauth-worker)
+#   as process variables, no Docker secret file;
+# - PostgreSQL and Redis passwords, and the three Alertmanager URLs and token, are variables of the
+#   Coolify resource: neither the database nor the alerting depends on Infisical being up;
+# - the NTAuth Caddy publishes no port: it joins the network of the edge proxy (EDGE_NETWORK, the
+#   resource's network that Coolify connects its Caddy to) and carries the caddy-docker-proxy labels;
+#   TLS ends at the edge, routing, limits and headers stay in deploy/caddy/routes.caddy (SEC-33);
+# - configuration files are mounted by directory (deploy/caddy, deploy/observability): Raw mode
+#   creates every relative bind source as a directory before it copies the repository, so a file
+#   bind would break.
+services:
+  postgres:
+    environment: !override
+      POSTGRES_DB: ntauth
+      POSTGRES_USER: ntauth
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    secrets: !reset []
+
+  redis:
+    command: !override
+      - sh
+      - -c
+      - exec redis-server --save "" --appendonly no --maxmemory 128mb --maxmemory-policy volatile-ttl --requirepass "$$REDISCLI_AUTH"
+    environment:
+      # Read by redis-server above and by redis-cli in the healthcheck.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+    secrets: !reset []
+
+  api:
+    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-api-infisical@${API_IMAGE_DIGEST:?set API_IMAGE_DIGEST}
+    environment:
+      DATABASE_URL: postgres://ntauth:${POSTGRES_PASSWORD}@postgres:5432/ntauth
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      DATABASE_URL_FILE: ""
+      REDIS_URL_FILE: ""
+      # BETTER_AUTH_SECRETS and DATA_ENCRYPTION_KEYS come from Infisical (docker/infisical-entrypoint.sh).
+      BETTER_AUTH_SECRETS_FILE: ""
+      DATA_ENCRYPTION_KEYS_FILE: ""
+      INFISICAL_API_URL: ${INFISICAL_API_URL:?set INFISICAL_API_URL}
+      INFISICAL_SHARED_PROJECT_ID: ${INFISICAL_SHARED_PROJECT_ID:?set INFISICAL_SHARED_PROJECT_ID}
+      INFISICAL_PROJECT_ID: ${INFISICAL_API_PROJECT_ID:?set INFISICAL_API_PROJECT_ID}
+      INFISICAL_ENV: ${INFISICAL_ENV:-prod}
+      INFISICAL_UNIVERSAL_AUTH_CLIENT_ID: ${INFISICAL_API_CLIENT_ID:?set INFISICAL_API_CLIENT_ID}
+      INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET: ${INFISICAL_API_CLIENT_SECRET:?set INFISICAL_API_CLIENT_SECRET}
+    secrets: !reset []
+
+  worker:
+    image: ${IMAGE_REGISTRY:-ghcr.io/neotamia}/ntauth-worker-infisical@${WORKER_IMAGE_DIGEST:?set WORKER_IMAGE_DIGEST}
+    environment:
+      DATABASE_URL: postgres://ntauth:${POSTGRES_PASSWORD}@postgres:5432/ntauth
+      DATABASE_URL_FILE: ""
+      # DATA_ENCRYPTION_KEYS and SMTP_PASSWORD come from Infisical.
+      DATA_ENCRYPTION_KEYS_FILE: ""
+      SMTP_PASSWORD_FILE: ""
+      INFISICAL_API_URL: ${INFISICAL_API_URL}
+      INFISICAL_SHARED_PROJECT_ID: ${INFISICAL_SHARED_PROJECT_ID}
+      INFISICAL_PROJECT_ID: ${INFISICAL_WORKER_PROJECT_ID:?set INFISICAL_WORKER_PROJECT_ID}
+      INFISICAL_ENV: ${INFISICAL_ENV:-prod}
+      INFISICAL_UNIVERSAL_AUTH_CLIENT_ID: ${INFISICAL_WORKER_CLIENT_ID:?set INFISICAL_WORKER_CLIENT_ID}
+      INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET: ${INFISICAL_WORKER_CLIENT_SECRET:?set INFISICAL_WORKER_CLIENT_SECRET}
+    secrets: !reset []
+
+  proxy:
+    # EDGE_PROXY_CIDRS, the only source of X-Forwarded-For: the subnet of EDGE_NETWORK, read from the
+    # interface that is not on `edge` (10.89.0.0/24), since Coolify gives that network no fixed one.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cidrs=$${EDGE_PROXY_CIDRS:-$$(ip -o -4 addr show | awk '$$2 != "lo" && $$4 !~ /^10[.]89[.]0[.]/ { print $$4 }' | paste -sd ' ')}
+        [ -n "$$cidrs" ] || { echo 'proxy: no address on the edge proxy network' >&2; exit 1; }
+        echo "proxy: X-Forwarded-For trusted from $$cidrs only" >&2
+        EDGE_PROXY_CIDRS=$$cidrs exec caddy run --config /etc/caddy/Caddyfile.coolify --adapter caddyfile
+    environment: !override
+      NTAUTH_DOMAIN: ${NTAUTH_DOMAIN}
+      EDGE_PROXY_CIDRS: ${EDGE_PROXY_CIDRS:-}
+    ports: !reset []
+    # A directory of the repository, kept by Coolify with "Preserve Repository During Deployment".
+    volumes: !override
+      - ./deploy/caddy:/etc/caddy:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        ipv4_address: 10.89.0.2
+      edge-proxy: {}
+    labels:
+      # caddy-docker-proxy (Coolify's Caddy, NTAcorn's acorn-caddy): TLS and ACME for the domain,
+      # everything to this container's port 80, on the network both share.
+      caddy: ${NTAUTH_DOMAIN}
+      caddy.reverse_proxy: "{{upstreams 80}}"
+      caddy.header: -Server
+      caddy_ingress_network: ${EDGE_NETWORK:?set EDGE_NETWORK}
+
+  prometheus:
+    volumes: !override
+      - ./deploy/observability:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+
+  alertmanager:
+    volumes: !override
+      - ./deploy/observability:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    # Alertmanager reads url_file and credentials_file at each notification (measured, evidence
+    # 2026-12-26-coolify-infisical-local.md): its entrypoint writes them once to a tmpfs of its own.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        umask 077
+        printf %s "$$NTFY_URL" > /run/secrets/ntfy_url
+        printf %s "$$NTFY_TOKEN" > /run/secrets/ntfy_token
+        printf %s "$$WATCHDOG_URL" > /run/secrets/watchdog_url
+        unset NTFY_URL NTFY_TOKEN WATCHDOG_URL
+        exec /bin/alertmanager "$$@"
+      - alertmanager
+    environment:
+      NTFY_URL: ${NTFY_URL:?set NTFY_URL}
+      NTFY_TOKEN: ${NTFY_TOKEN:?set NTFY_TOKEN}
+      WATCHDOG_URL: ${WATCHDOG_URL:?set WATCHDOG_URL}
+    tmpfs: !override
+      - /tmp:size=64m,mode=1777
+      - /run/secrets:size=64k,mode=0700,uid=65534,gid=65534
+    secrets: !reset []
+
+networks:
+  edge-proxy:
+    name: ${EDGE_NETWORK}
+    external: true
+
+secrets: !reset {}

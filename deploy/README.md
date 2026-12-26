@@ -9,6 +9,14 @@ non privilégié `bun`, sur un système de fichiers en lecture seule. Le workflo
 images, signées par cosign avec leur SBOM attesté ; le déploiement les référence par digest, vérifié
 avant usage (`docs/operations/releases.md`).
 
+Deux variantes pour Coolify (voir [Coolify](#coolify)) : `api-infisical` et `worker-infisical`,
+publiées sous `ntauth-api-infisical` et `ntauth-worker-infisical` par les mêmes tags de release et
+signées de la même façon. Ce sont les images `api` et `worker` plus la CLI Infisical 0.46.4 (archive
+de la release, empreinte SHA-256 épinglée dans le Dockerfile) et `docker/infisical-entrypoint.sh`,
+qui charge les secrets au démarrage. Les cibles sans Infisical restent le défaut (smoke, E2E,
+déploiement par fichiers). Le web n'a aucun secret (`NUXT_API_BASE_URL` et `NUXT_PUBLIC_ORIGIN`
+seulement) : pas de variante.
+
 `docker/Dockerfile.dev` construit l'image de développement de `compose.yaml` (code monté en volume).
 
 ## Topologie de production (`compose.production.yaml`)
@@ -192,6 +200,151 @@ la version précédente tourne sur le nouveau schéma (règles expand/contract, 
 migration. Ne jamais supprimer le volume `postgres-data`. Indisponibilité mesurée localement : environ
 1 s par déploiement (remplacement des conteneurs), plus la durée des migrations.
 
+## Coolify
+
+Décision du propriétaire (2026-12-26) : les projets NeoTamia se déploient avec Coolify, puis avec
+NTAcorn, et leurs secrets viennent d'Infisical (`infisical run`). `deploy.sh` reste le runbook d'un
+déploiement sans Coolify ; essai local complet et mesures :
+[`2026-12-26-coolify-infisical-local.md`](../docs/operations/evidence/2026-12-26-coolify-infisical-local.md).
+
+### Principe
+
+- **Une ressource Docker Compose en mode Raw**, avec `compose.coolify.yaml`. Ce fichier est généré par
+  `deploy/coolify/render.sh` depuis `compose.production.yaml` et `deploy/coolify/compose.override.yaml`
+  (la CI vérifie qu'il est à jour) : ne jamais l'éditer à la main. Le mode Raw est exigé. En mode
+  normal, Coolify (v4.7.13, lu dans son code) ajoute son réseau de ressource à **chaque** service
+  (PostgreSQL et Redis sortiraient du réseau interne `data`) et `env_file: .env` à chaque service
+  (chaque conteneur recevrait toutes les variables, dont les identifiants Infisical). En mode Raw, il
+  ne touche pas au fichier : il crée seulement le réseau de la ressource (nommé d'après son UUID) et y
+  connecte son proxy.
+- **Le Caddy de NTAuth reste derrière celui de Coolify**, sans port publié, seul service sur le réseau
+  de la ressource (`EDGE_NETWORK`). Le Caddy de Coolify termine TLS (ACME) et lui envoie tout, par
+  les labels `caddy`, `caddy.reverse_proxy` et `caddy_ingress_network` (même convention que
+  l'`acorn-caddy` de NTAcorn). Le routage SEC-33, la limite de body de 1 Mio, HSTS et les en-têtes
+  restent dans `deploy/caddy/routes.caddy`, partagé avec le Caddyfile de production : un seul fichier,
+  testé par le smoke et par l'essai. Les exprimer en labels Coolify aurait dupliqué ces règles et mis
+  l'API et le web sur le réseau du proxy de Coolify.
+- **`X-Forwarded-For` (SEC-32)** : le Caddy de Coolify remplace l'en-tête par le client qu'il voit
+  (comportement de Caddy pour un client non fiable). Le Caddy de NTAuth (`deploy/caddy/Caddyfile.coolify`)
+  ne fait confiance qu'au sous-réseau du réseau de la ressource, qu'il lit sur sa propre interface au
+  démarrage (`EDGE_PROXY_CIDRS` pour l'imposer), et transmet `{client_ip}` à l'API, qui ne lit
+  l'en-tête que depuis lui (`10.89.0.2`). Issuer fixe (SEC-01) inchangé : `AUTH_BASE_URL`.
+- **Secrets** :
+
+  | Secret                                       | Où                                             | Lu par                                                                 |
+  | -------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------- |
+  | `DATA_ENCRYPTION_KEYS`                       | Infisical, projet `ntauth-shared`, `prod`, `/` | api, worker (variable de processus)                                    |
+  | `BETTER_AUTH_SECRETS`                        | Infisical, projet `ntauth-api`                 | api                                                                    |
+  | `SMTP_PASSWORD`                              | Infisical, projet `ntauth-worker`              | worker                                                                 |
+  | `POSTGRES_PASSWORD`, `REDIS_PASSWORD`        | variables verrouillées de la ressource Coolify | postgres, redis ; `DATABASE_URL`, `REDIS_URL` composées par la Compose |
+  | `NTFY_URL`, `NTFY_TOKEN`, `WATCHDOG_URL`     | variables verrouillées de la ressource Coolify | alertmanager (fichiers sur un tmpfs à lui)                             |
+  | identifiants Universal Auth (deux identités) | variables verrouillées de la ressource Coolify | entrypoint de api et worker                                            |
+
+  PostgreSQL, Redis, Prometheus, Alertmanager et Caddy n'ont pas de CLI Infisical. Leurs secrets
+  restent dans Coolify pour une seconde raison : ni la base ni les alertes ne doivent dépendre de la
+  disponibilité d'Infisical (une API qui ne redémarre pas doit encore pouvoir alerter). Alertmanager
+  lit `url_file` et `credentials_file` **à chaque notification** (mesuré : un fichier retiré fait
+  échouer la notification suivante) ; son entrypoint écrit donc une fois les trois valeurs dans un
+  tmpfs de son conteneur (`0600`, `nobody`), puis les retire de son environnement. Un conteneur
+  d'initialisation qui écrirait dans un volume tmpfs partagé ne convient pas : le volume se vide dès
+  que son dernier conteneur s'arrête (mesuré).
+
+- **Retour arrière** : par les digests, comme `deploy.sh`. Le retour arrière intégré de Coolify ne
+  liste que les images qu'il a construites lui-même, rien pour une Compose qui référence des images
+  de registre.
+
+### Créer dans Infisical (instance du propriétaire)
+
+1. Trois projets « Secret Management » : `ntauth-shared` (`DATA_ENCRYPTION_KEYS`), `ntauth-api`
+   (`BETTER_AUTH_SECRETS`) et `ntauth-worker` (`SMTP_PASSWORD`), environnement `prod`, dossier `/`.
+   Valeurs générées comme dans le tableau des secrets plus haut (`v1:<openssl rand -base64 32>`,
+   `1:<openssl rand -base64 32>`), sans référence `${...}` (l'entrypoint ne les développe pas). Le
+   découpage en projets tient lieu de rôles : les rôles personnalisés (droits par dossier) sont
+   réservés à Infisical Enterprise (refus mesuré sur l'image auto-hébergée).
+2. Deux machine identities, rôle d'organisation `No Access`, méthode Universal Auth :
+   - `ntauth-api`, membre `Viewer` de `ntauth-shared` et `ntauth-api` ;
+   - `ntauth-worker`, membre `Viewer` de `ntauth-shared` et `ntauth-worker`.
+
+   Pour chacune : TTL d'access token court (1 h : il ne sert qu'au démarrage), « Client Secret
+   Trusted IPs » et « Access Token Trusted IPs » limités à l'adresse publique du serveur Coolify, un
+   client secret dont la description nomme le serveur. L'essai vérifie que l'identité de l'API ne lit
+   pas `ntauth-worker` (`403`).
+
+3. Noter les identifiants des trois projets et les deux client ID ; les client secrets ne s'affichent
+   qu'une fois, ils vont directement dans Coolify.
+
+### Créer dans Coolify
+
+1. Ressource « Docker Compose » depuis le dépôt (tag de release ou branche `main`), Base Directory
+   `/`, Docker Compose Location `/compose.coolify.yaml`. Aucun domaine dans l'interface : les labels
+   sont dans le fichier.
+2. Réglages avancés : « Compose deployment: Raw » ; « Preserve Repository During Deployment »
+   activé (`deploy/caddy` et `deploy/observability` sont montés depuis le dépôt ; le mode Raw crée
+   chaque source de montage en dossier avant de copier le dépôt, d'où des montages de dossiers et non
+   de fichiers) ; « Connect To Predefined Network » désactivé.
+3. Variables de la ressource (les secrets en « locked », jamais affichés ensuite) :
+
+   | Variable                                                                                 | Valeur                                                                                    |
+   | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+   | `IMAGE_REGISTRY`                                                                         | `ghcr.io/neotamia`                                                                        |
+   | `API_IMAGE_DIGEST`, `WORKER_IMAGE_DIGEST`, `WEB_IMAGE_DIGEST`                            | digests `sha256:` de `ntauth-api-infisical`, `ntauth-worker-infisical`, `ntauth-web`      |
+   | `NTAUTH_DOMAIN`                                                                          | domaine public, DNS vers le serveur Coolify                                               |
+   | `EDGE_NETWORK`                                                                           | UUID de la ressource (nom de son réseau)                                                  |
+   | `INFISICAL_API_URL`                                                                      | URL de l'instance Infisical du propriétaire (`https://...`)                               |
+   | `INFISICAL_ENV`                                                                          | `prod`                                                                                    |
+   | `INFISICAL_SHARED_PROJECT_ID`, `INFISICAL_API_PROJECT_ID`, `INFISICAL_WORKER_PROJECT_ID` | identifiants des trois projets                                                            |
+   | `INFISICAL_API_CLIENT_ID`, `INFISICAL_WORKER_CLIENT_ID`                                  | client ID des deux identités                                                              |
+   | `INFISICAL_API_CLIENT_SECRET`, `INFISICAL_WORKER_CLIENT_SECRET` (locked)                 | client secrets                                                                            |
+   | `POSTGRES_PASSWORD`, `REDIS_PASSWORD` (locked)                                           | `openssl rand -hex 24` chacun                                                             |
+   | `NTFY_URL`, `NTFY_TOKEN`, `WATCHDOG_URL` (locked)                                        | comme `deploy/secrets/` (section Premier déploiement)                                     |
+   | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_FROM`                        | relais SMTP (TLS obligatoire)                                                             |
+   | `NODE_EXPORTER_TEXTFILE_DIR`                                                             | dossier du collecteur sur le serveur (défaut `/var/lib/node_exporter/textfile_collector`) |
+   | `NTSCOUT_REDIRECT_URIS`, `OAUTH_CORS_ORIGINS`                                            | comme `deploy/production.env.example`                                                     |
+
+   Droits Coolify : seuls les membres de l'équipe en « Read secrets » ou « Write » lisent les valeurs
+   verrouillées (une écriture permet toujours de les relire par un déploiement).
+
+4. Pre-deployment command, conteneur `postgres` : la dernière ligne de
+   `deploy/coolify/pre-deployment.sh` (dump au format custom sur le volume de la base, les trois
+   derniers gardés). Coolify l'exécute dans l'ancien PostgreSQL avant d'arrêter les anciens
+   conteneurs, donc avant que la nouvelle API migre ; un échec annule le déploiement, anciens
+   conteneurs en place. Rien sur un premier déploiement. La sauvegarde chiffrée quotidienne de l'hôte
+   reste en place (`docs/operations/backups.md`), avec `COMPOSE_PROJECT_NAME=<uuid>`,
+   `COMPOSE_FILE=/data/coolify/applications/<uuid>/docker-compose.yaml` et
+   `ENVIRONMENT_FILE=/data/coolify/applications/<uuid>/.env` dans `/etc/ntauth/backup.env`.
+5. Post-deployment command, conteneur `api` : `curl -fsS -o /dev/null http://localhost:8080/ready`.
+   Coolify n'en tient pas compte en cas d'échec : la vraie vérification est
+   `deploy/coolify/verify.sh https://$NTAUTH_DOMAIN`, depuis n'importe quel poste (issuer exact, JWKS,
+   `/metrics`, `/health`, `/ready` en `404`, HSTS, pas d'en-tête `Server`, body de plus de 1 Mio en
+   `413`) ; `--first-deployment` saute le JWKS avant P1.
+
+### Déployer, P1, retour arrière
+
+1. Avant de saisir les digests : leur signature et leur SBOM, comme le préflight :
+   `ENVIRONMENT_FILE=<fichier 0600 avec IMAGE_REGISTRY et les trois digests> IMAGE_VARIANT=infisical
+PREFLIGHT_SCOPE=images deploy/scripts/preflight.sh`. Lire la fiche de chaque nouvelle migration
+   (`docs/operations/migrations.md`).
+2. Déployer depuis Coolify, puis `deploy/coolify/verify.sh`.
+3. P1, une seule fois, en passant par l'entrypoint (les commandes opérateur ont besoin des secrets) :
+   `docker exec -it <conteneur api> infisical-entrypoint bun cli/bootstrap-admin.js` avec les mêmes
+   variables `NTAUTH_BOOTSTRAP_ADMIN_*` que plus haut, puis
+   `docker exec -e NTSCOUT_REDIRECT_URIS ... <conteneur api> infisical-entrypoint bun cli/seed-ntscout.js`.
+4. Retour arrière : remettre dans Coolify les trois digests de la release précédente (les noter à
+   chaque déploiement, Coolify n'en garde pas l'historique), puis redéployer. Aucune migration n'est
+   défaite (même règle que `deploy.sh`). Indisponibilité : Coolify arrête les anciens conteneurs avant
+   de démarrer les nouveaux (pas de remplacement progressif pour une Compose).
+5. Rotation d'un secret Infisical : modifier la valeur, puis redémarrer le service (les secrets sont
+   lus au démarrage) ; procédures de `docs/operations/secret-rotation.md`. Rotation d'un client secret :
+   en créer un second, le saisir dans Coolify, redéployer, révoquer l'ancien.
+
+Infisical indisponible : les conteneurs déjà démarrés continuent ; un redémarrage de l'API ou du
+worker échoue tant qu'Infisical ne répond pas (`infisical: sign-in failed`, aucun secret affiché).
+Repli : les images sans Infisical et `compose.production.yaml` avec `deploy/secrets/`.
+
+NTAcorn (spec M1 à M5) : même schéma, `acorn-caddy` lit les mêmes labels `caddy*` et se raccorde au
+réseau de l'environnement, qui devient `EDGE_NETWORK` ; à son jalon M5, le fournisseur de secrets
+Infisical d'NTAcorn pourra remplacer l'entrypoint.
+
 ## Test de fumée
 
 `deploy/scripts/smoke-production.sh` construit les images, démarre cette Compose (projet
@@ -207,7 +360,20 @@ vide, N avec sa migration, retour à N-1 par les digests sur le schéma N, N à 
 release dont une migration échoue et le retour arrière par la commande affichée. Entre deux étapes,
 connexion et job email écrits par l'API. Ports `DRILL_HTTPS_PORT` (58943), `DRILL_HTTP_PORT` (58980)
 et `DRILL_REGISTRY_PORT` (58955), en 3 min environ
-([preuve](../docs/operations/evidence/2026-12-26-deploy-rollback-local.md)).
+([preuve](../docs/operations/evidence/2026-12-26-deploy-rollback-local.md)). Il échoue si N-1 ne
+tourne pas sur le schéma N ou si un schéma autre que celui de N reste après le retour arrière ou la
+migration qui échoue (`pg_dump --schema-only`). La CI le rejoue sur chaque pull request qui touche
+une migration ou `drizzle-orm` (`.github/workflows/migration-drill.yaml`, NTAUTH-145) ;
+`DRILL_BUILDER` et `DRILL_CACHE_DIR` y ajoutent un cache BuildKit, `DRILL_SUMMARY_FILE` (par défaut
+`$GITHUB_STEP_SUMMARY`) reçoit le résumé.
+
+`deploy/scripts/coolify-trial.sh <commit N-1> <commit N>` essaie le déploiement [Coolify](#coolify) :
+Infisical officiel jetable, `caddy-docker-proxy` à la place du proxy de Coolify, `compose.coolify.yaml`
+déployé comme en mode Raw, N-1, P1, N, retour arrière par les digests, et après chaque étape
+`deploy/coolify/verify.sh`, la chaîne de proxys (SEC-32, SEC-33) et l'absence de secret dans les
+journaux. Ports `TRIAL_HTTPS_PORT` (58843), `TRIAL_HTTP_PORT` (58880), `TRIAL_REGISTRY_PORT`
+(58855), `TRIAL_INFISICAL_PORT` (58860), en 3 min environ
+([preuve](../docs/operations/evidence/2026-12-26-coolify-infisical-local.md)).
 
 `deploy/scripts/alerting-drill.sh` démarre la même stack avec un ntfy jetable en HTTPS
 (`deploy/smoke/compose.alerting.yaml`), simule deux pannes et attend chaque notification, déclenchée

@@ -1,0 +1,24 @@
+# NTAuth reverse proxy behind the Caddy of Coolify or NTAcorn (NTAUTH-146, deploy/README.md#coolify),
+# used by compose.coolify.yaml. The edge proxy terminates TLS and forwards plain HTTP here, on the
+# network it shares with this container only; the routes are those of routes.caddy (SEC-33).
+#
+# X-Forwarded-For (SEC-32): the edge proxy is the only trusted proxy. EDGE_PROXY_CIDRS is the subnet
+# of the network shared with it, which the container's entrypoint reads from its own interface
+# unless set. The edge Caddy sets X-Forwarded-For to the client it saw and never passes an incoming
+# one through, so {client_ip} is the rightmost hop outside that range (strict mode): the real
+# client. The API trusts the header only from this container (10.89.0.2, TRUSTED_PROXY_CIDRS).
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static {$EDGE_PROXY_CIDRS}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+import routes.caddy
+
+http://{$NTAUTH_DOMAIN} {
+	import ntauth_routes
+}

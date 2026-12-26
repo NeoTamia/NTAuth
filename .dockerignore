@@ -3,6 +3,7 @@
 .github
 compose*.yaml
 docker
+!docker/infisical-entrypoint.sh
 **/.nuxt
 **/.output
 **/.turbo

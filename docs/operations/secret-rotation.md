@@ -13,6 +13,15 @@ Format des listes : `<version>:<base64 de 32 octets>` séparées par des virgule
 active. Générer une valeur : `openssl rand -base64 32`. Ne jamais afficher ni journaliser une valeur ;
 éditer le fichier secret avec des droits `0600`.
 
+Sous Coolify (`deploy/README.md#coolify`, NTAUTH-146), `BETTER_AUTH_SECRETS` est dans le projet
+Infisical `ntauth-api` et `DATA_ENCRYPTION_KEYS` dans `ntauth-shared` (lu par l'API et le worker) :
+« éditer le fichier secret » devient « modifier la valeur dans Infisical », et « redéployer »
+redémarrer le service depuis Coolify, puisque les secrets sont lus au démarrage. Les commandes
+opérateur (`cli/secret-rotated.js`, `cli/reset-mfa.js`) passent par l'entrypoint :
+`docker exec <conteneur api> infisical-entrypoint bun cli/secret-rotated.js ...`. Les identifiants
+Universal Auth tournent à part : nouveau client secret de la machine identity, saisi dans la variable
+verrouillée de Coolify, redéploiement, révocation de l'ancien.
+
 L'API refuse de démarrer (message sans secret) si une ligne `jwks` n'est déchiffrable par aucune
 version de `BETTER_AUTH_SECRETS`, si une valeur chiffrée en base utilise une version absente de
 `DATA_ENCRYPTION_KEYS`, ou si `BETTER_AUTH_SECRET` (singulier) est présent. Une erreur de procédure
