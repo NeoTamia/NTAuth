@@ -78,7 +78,7 @@ Pas de bascule depuis la v1 : c'est le premier branchement. Côté NTScout :
 | `resource`        | `urn:neotamia:service:ntscout` à l'autorisation et au refresh                                                                                                      |
 | redirect URIs     | exactes, posées par `cli/seed-ntscout.js` (`NTSCOUT_REDIRECT_URIS`, `..._POST_LOGOUT_...`)                                                                         |
 | déconnexion       | `oauth2/end-session` avec `id_token_hint` et une `post_logout_redirect_uri` enregistrée                                                                            |
-| API NTScout       | `@neotamia/elysia-auth` avec l'option `environment` posée (NTAUTH-141), obligatoire en production ; npm en pause (5.4) : source du package à choisir (question 14) |
+| API NTScout       | `@neotamia/elysia-auth` avec l'option `environment` posée (NTAUTH-141), obligatoire en production ; npm en pause (5.4) : source du package à choisir (question 15) |
 
 Ordre : staging NTAuth et NTScout, parcours P7 de bout en bout, puis production. NTScout n'a pas
 d'ancien fournisseur vers lequel revenir : sa mise en service suit le go de NTAuth, et son retour
@@ -181,16 +181,17 @@ Prises le 2026-12-25 :
    jusqu'à 15 min si Redis est indisponible pendant une révocation, dernier usage lu dans l'audit).
 9. **Limites CPU** : API 2, PostgreSQL 2 ; le VPS devra avoir au moins 4 vCPU (NTAUTH-125).
 10. **ntfy auto-hébergé** hors du VPS de NTAuth (Apprise en alternative) ; veille externe Watchdog
-    (NTAUTH-143).
-11. **Destinataire masqué des jobs email en échec** : souhaité si conforme au RGPD ; analyse et
+    (NTAUTH-143) vers un moniteur « push » d'Uptime Kuma auto-hébergé hors du VPS.
+11. **Caddy** : 1 CPU au lieu de 0,5 (plafond atteint pendant la mesure locale).
+12. **Destinataire masqué des jobs email en échec** : souhaité si conforme au RGPD ; analyse et
     conditions dans NTAUTH-144.
 
 En attente :
 
-12. **Staging** : pas encore de VPS. NTAUTH-125 et les preuves « depuis staging » de NTAUTH-109 à 115
+13. **Staging** : pas encore de VPS. NTAUTH-125 et les preuves « depuis staging » de NTAUTH-109 à 115
     restent ouvertes ; en attendant, mesures locales derrière Nook.
-13. **Validation du plan** : pas encore lu par le propriétaire.
-14. **`@neotamia/elysia-auth` pour NTScout sans npm** (npm demande une première publication manuelle, voir 4) : tarball de la release attaché au tag GitHub,
+14. **Validation du plan** : 1.2 et pull request vers `dev` autorisés le 2026-12-26 ; fusion à son accord.
+15. **`@neotamia/elysia-auth` pour NTScout sans npm** (npm demande une première publication manuelle, voir 4) : tarball de la release attaché au tag GitHub,
     dépendance Git épinglée sur le tag, ou réactivation de GitHub Packages seul.
 
 ## 6. Fait sans attendre

@@ -96,8 +96,8 @@ mesure de référence reste celle du VPS (NTAUTH-125).
    `X-Template` de ntfy disparaît.
 
    Veille externe (NTAUTH-143, `docs/operations/alerts.md#veille-externe`) : un dead man's switch
-   hors du VPS (healthchecks.io, moniteur « push » d'Uptime Kuma ou équivalent, au choix du
-   propriétaire), qui prévient par un canal indépendant de NTAuth quand les pings cessent. Régler la
+   hors du VPS (moniteur « push » d'Uptime Kuma auto-hébergé sur une autre machine, choix du
+   propriétaire du 2026-12-26), qui prévient par un canal indépendant de NTAuth quand les pings cessent. Régler la
    vérification sur une période de 2 min et une tolérance de 5 min, puis
    `printf '%s' 'https://hc-ping.com/<uuid>' > deploy/secrets/watchdog_url` (l'URL est le secret).
 
