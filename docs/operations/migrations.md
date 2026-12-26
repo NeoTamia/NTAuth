@@ -208,5 +208,18 @@ elle, et :
   tourner sur le nouveau schéma (le retour arrière devient alors un `down.sql` ou une restauration,
   décidé avant la release) ;
 - fournit un `down.sql` qui retire aussi sa ligne de `drizzle.__drizzle_migrations` (SEC-10) ;
-- rejoue `deploy/scripts/rollback-drill.sh <commit N-1> <commit N>` quand la migration touche une
-  table écrite par N-1, et en joint la sortie à la pull request.
+- passe le job **Migration drill** (`.github/workflows/migration-drill.yaml`, NTAUTH-145), lancé
+  automatiquement sur chaque pull request qui ajoute ou modifie une migration ou change `drizzle-orm`
+  dans le catalogue du `package.json` racine : il construit les images de la branche de base (N-1)
+  et du commit de fusion de la pull request (N), puis joue `deploy/scripts/rollback-drill.sh`. Le job
+  échoue si N-1 ne tourne pas sur le schéma N (connexion, job email écrit par l'API N-1, worker,
+  aucune erreur de colonne dans les journaux) ou si le retour arrière ou une migration qui échoue
+  laissent un schéma différent de celui de N (`pg_dump --schema-only` comparé). Une migration qui
+  viole les règles expand/contract le fait donc échouer : la fiche l'explique alors, et le retour
+  arrière décidé avant la release (`down.sql` ou restauration) remplace celui par les digests.
+
+Le job tourne sans aucun secret réel et ne publie rien (registre jetable sur `127.0.0.1`, secrets
+générés), avec un cache BuildKit des images de N-1 ; il se relance à la main par `workflow_dispatch`
+(N-1 au choix, par défaut le premier parent). Son résumé (migrations ajoutées, durées,
+indisponibilités) est dans le résumé du run. Mesures locales et contre-épreuves :
+[`2026-12-26-migration-drill-ci-local.md`](evidence/2026-12-26-migration-drill-ci-local.md).

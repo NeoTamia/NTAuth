@@ -5,9 +5,17 @@
 # (N-1 runs on schema N), and rolls forward to N again. Between the steps it writes through the API
 # (sign-in, password reset email job) and checks the database. Removes everything it created.
 #
+# Fails when N-1 does not run on schema N (sign-in, email job, worker, schema errors in the logs) or
+# when the rollback or the failing migration leaves a schema other than N's (pg_dump --schema-only).
+#
 # Usage: deploy/scripts/rollback-drill.sh <N-1 commit> <N commit>
-# Requires the shared Mailpit network, gpg, git and curl. Ports: DRILL_HTTPS_PORT (58943),
+# Requires the shared Mailpit network, gpg, git and curl; runs as the deployment account (uid 1000)
+# or as root (CI), since preflight.sh reads the secrets. Ports: DRILL_HTTPS_PORT (58943),
 # DRILL_HTTP_PORT (58980), DRILL_REGISTRY_PORT (58955), all on 127.0.0.1. DRILL_PROJECT (ntauth-drill).
+# Build cache (CI, .github/workflows/migration-drill.yaml): DRILL_BUILDER, a buildx builder with the
+# docker-container driver (images loaded with --load); DRILL_CACHE_DIR, a local BuildKit cache read
+# from <dir>/<target> by both builds, written by the N-1 build to <dir>.new/<target>.
+# DRILL_SUMMARY_FILE (default $GITHUB_STEP_SUMMARY): Markdown summary appended at exit.
 # Evidence: docs/operations/evidence/2026-12-26-deploy-rollback-local.md.
 set -euo pipefail
 export LC_NUMERIC=C
@@ -15,6 +23,7 @@ export LC_NUMERIC=C
 (($# == 2)) || { printf 'usage: %s <N-1 commit> <N commit>\n' "$0" >&2; exit 2; }
 previous_commit=$(git rev-parse --short "$1^{commit}")
 next_commit=$(git rev-parse --short "$2^{commit}")
+[[ $previous_commit != "$next_commit" ]] || { printf 'N-1 and N are the same commit (%s)\n' "$next_commit" >&2; exit 2; }
 project=${DRILL_PROJECT:-ntauth-drill}
 https_port=${DRILL_HTTPS_PORT:-58943}
 registry_port=${DRILL_REGISTRY_PORT:-58955}
@@ -36,8 +45,29 @@ export DEPLOY_RESOLVE=127.0.0.1 PREFLIGHT_SKIP_SIGNATURES=yes
 compose=(docker compose --env-file "$ENVIRONMENT_FILE")
 built=()
 
+now_ms() { date +%s%3N; }
+drill_started=$(now_ms)
 probe_pid=
+results=()
+summary_file=${DRILL_SUMMARY_FILE:-${GITHUB_STEP_SUMMARY:-}}
+summary() {
+  local status=$1
+  [[ -n $summary_file ]] || return 0
+  {
+    printf '### Deploy and rollback drill: %s\n\n' "$([[ $status == 0 ]] && echo passed || echo "**failed**")"
+    # shellcheck disable=SC2016 # Markdown code spans
+    printf -- '- N-1 `%s`, N `%s`\n' "$previous_commit" "$next_commit"
+    printf -- '- migrations added by N: %s\n' "${new_migrations:-none}"
+    printf -- '- total: %s s\n' "$((($(now_ms) - drill_started) / 1000))"
+    [[ $status == 0 ]] || printf -- '- failure: %s\n' "${failure:-see the job log}"
+    printf '\n```text\n'
+    printf '%s\n' "${results[@]}"
+    printf '```\n'
+  } >> "$summary_file"
+}
 cleanup() {
+  local status=$?
+  summary "$status" || true
   [[ -z $probe_pid ]] || kill "$probe_pid" 2>/dev/null || true
   "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   docker rm --force --volumes "$registry_container" >/dev/null 2>&1 || true
@@ -46,8 +76,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-now_ms() { date +%s%3N; }
-results=()
 timed() {
   local name=$1 started
   shift
@@ -55,17 +83,37 @@ timed() {
   "$@"
   results+=("$(printf '%-34s %7.1f s' "$name" "$((($(now_ms) - started) / 100))e-1")")
 }
-fail() { printf 'drill failed: %s\n' "$*" >&2; "${compose[@]}" logs --tail=40 api worker >&2 || true; exit 1; }
+failure=
+fail() {
+  failure=$*
+  printf 'drill failed: %s\n' "$*" >&2
+  "${compose[@]}" logs --tail=40 api worker >&2 || true
+  exit 1
+}
 sql() { "${compose[@]}" exec -T postgres psql --username ntauth --dbname ntauth --no-psqlrc -Atc "$1"; }
+# The whole schema, applied migrations included (pg_dump's random \restrict key left out).
+schema_dump() {
+  { "${compose[@]}" exec -T postgres pg_dump --username ntauth --dbname ntauth --schema-only --no-owner \
+    && sql 'select hash, name from drizzle.__drizzle_migrations order by name'; } | grep -vE '^\\(un)?restrict '
+}
 
 # --- Throwaway registry and images ------------------------------------------------------------
 docker run --detach --name "$registry_container" --publish "127.0.0.1:$registry_port:5000" "$registry_image" >/dev/null
 declare -A digest
+cache_dir=${DRILL_CACHE_DIR:-}
 build() {
-  local commit=$1 target image
+  local commit=$1 target image options
   for target in api worker web; do
     image="$registry/ntauth-$target:drill-$commit"
-    git archive --format=tar "$commit" | docker build --quiet -f docker/Dockerfile --target "$target" -t "$image" - >/dev/null
+    options=()
+    [[ -z ${DRILL_BUILDER:-} ]] || options+=(--builder "$DRILL_BUILDER" --load)
+    if [[ -n $cache_dir ]]; then
+      [[ ! -d $cache_dir/$target ]] || options+=(--cache-from "type=local,src=$cache_dir/$target")
+      # Only N-1, the base branch: the next run of the same pull request finds it whole.
+      [[ $commit != "$previous_commit" ]] || options+=(--cache-to "type=local,dest=$cache_dir.new/$target,mode=max")
+    fi
+    git archive --format=tar "$commit" | docker buildx build --quiet "${options[@]}" -f docker/Dockerfile \
+      --target "$target" -t "$image" - >/dev/null
     built+=("$image")
     digest[$commit-$target]=$(docker push --quiet "$image" >/dev/null && docker inspect --format \
       '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | sed -n "s|^$registry/ntauth-$target@||p" | head -n 1)
@@ -96,8 +144,15 @@ chmod 0640 "$secrets/ntfy_url" "$secrets/ntfy_token" "$secrets/watchdog_url"
 # Group nobody for Alertmanager: chgrp to a group the account is not in needs root (sudo on a VPS).
 docker run --rm --volume "$secrets:/secrets" --entrypoint chgrp "$postgres_image" 65534 \
   /secrets/ntfy_url /secrets/ntfy_token /secrets/watchdog_url
+# The secrets of api and worker belong to uid 1000 (user bun), as preflight.sh requires: already the
+# case for a deployment account of uid 1000; otherwise (CI, as root) chown them.
+if [[ $(id -u) != 1000 ]]; then
+  docker run --rm --volume "$secrets:/secrets" --entrypoint chown "$postgres_image" 1000 /secrets/database_url \
+    /secrets/redis_url /secrets/better_auth_secrets /secrets/data_encryption_keys /secrets/smtp_password
+fi
 mkdir -m 0755 "$work/textfile"
-gpg --batch --quiet --passphrase '' --quick-generate-key "$BACKUP_GPG_RECIPIENT" default default never 2>/dev/null
+gpg --batch --quiet --passphrase '' --quick-generate-key "$BACKUP_GPG_RECIPIENT" default default never \
+  2>"$work/gpg.err" || { cat -- "$work/gpg.err" >&2; fail 'backup key (gpg-agent needs a GNUPGHOME under 108 characters)'; }
 
 cat > "$ENVIRONMENT_FILE" <<EOF
 NTAUTH_ENVIRONMENT=local
@@ -189,13 +244,16 @@ migration_time() {
     | tail -n 2 | sed -E 's/.*"time":"([^"]+)".*/\1/' | while read -r time; do date -d "$time" +%s%3N; done \
     | awk -v name="$1" 'NR == 1 { a = $1 } NR == 2 { printf "%-34s %7.3f s", "  migrations, " name, ($1 - a) / 1000 }')")
 }
-migration_name=$(git ls-tree --name-only "$next_commit" packages/database/migrations/ | xargs -n1 basename | sort | tail -n 1)
+migrations_of() { git ls-tree --name-only "$1" packages/database/migrations/ | xargs -n1 basename | sort; }
+migration_name=$(migrations_of "$next_commit" | tail -n 1)
+# shellcheck disable=SC2016 # Markdown code spans
+new_migrations=$(comm -13 <(migrations_of "$previous_commit") <(migrations_of "$next_commit") | sed 's/.*/`&`/' | paste -sd ' ')
 
 # --- Drill ------------------------------------------------------------------------------------
 printf '\n== deploy N-1 (%s), empty database\n' "$previous_commit"
 use_release "$previous_commit"
 timed "deploy N-1 (first deployment)" deploy N-1
-migration_time "N-1, five migrations"
+migration_time "N-1, every migration"
 "${compose[@]}" exec -T -e "PW=$admin_password" api sh -c \
   "printf %s \"\$PW\" > /tmp/admin-password && NTAUTH_BOOTSTRAP_ADMIN_EMAIL=$admin_email NTAUTH_BOOTSTRAP_ADMIN_NAME=Admin NTAUTH_BOOTSTRAP_ADMIN_PASSWORD_FILE=/tmp/admin-password bun cli/bootstrap-admin.js; rm -f /tmp/admin-password" >/dev/null
 "${compose[@]}" exec -T -e NTSCOUT_REDIRECT_URIS -e DATABASE_URL_FILE=/run/secrets/database_url api bun cli/seed-ntscout.js >/dev/null
@@ -208,12 +266,12 @@ use_release "$next_commit"
 probe_start
 timed "deploy N (backup and migration)" deploy N
 probe_stop N
-migration_time "N, one migration"
+migration_time "N, its new migrations"
 [[ $(sql 'select max(name) from drizzle.__drizzle_migrations') == "$migration_name" ]] || fail "schema is not $migration_name after N"
+schema_dump > "$work/schema-n"
 sign_in N
 forgot_password N
 worker_claims_jobs N
-printf 'jobs with a recipient hint: %s\n' "$(sql 'select count(*) from jobs where recipient_hint is not null')"
 
 printf '\n== roll back to N-1 by the previous digests, no down.sql\n'
 # What deploy.sh prints as its rollback command: the last successful release with other images.
@@ -223,9 +281,8 @@ probe_start
 timed "roll back to N-1 on schema N" deploy rollback
 probe_stop "N-1 on schema N"
 migration_time "N-1 on schema N, none"
-[[ $(sql 'select max(name) from drizzle.__drizzle_migrations') == "$migration_name" ]] || fail 'rollback changed the schema'
-[[ $(sql "select count(*) from information_schema.columns where table_name = 'jobs' and column_name = 'recipient_hint'") == 1 ]] \
-  || fail 'recipient_hint column missing after rollback'
+schema_dump | cmp --silent - "$work/schema-n" || fail 'the rollback to N-1 changed schema N'
+printf 'ok   schema N unchanged by the rollback (%s)\n' "$migration_name"
 sign_in "N-1 on schema N"
 forgot_password "N-1 on schema N"
 worker_claims_jobs "N-1 on schema N"
@@ -270,6 +327,7 @@ grep -m 1 '"event":"startup.failed"' < <("${compose[@]}" logs --no-log-prefix ap
   || fail 'the failed migration was recorded'
 [[ $(sql "select count(*) from information_schema.columns where table_name = 'jobs' and column_name = 'drill_failure'") == 0 ]] \
   || fail 'the failed migration left its column'
+schema_dump | cmp --silent - "$work/schema-n" || fail 'the failed migration left a modified schema'
 printf 'ok   failed migration rolled back: schema still %s\n' "$migration_name"
 rollback_command=$(grep -A 1 '^rollback to the previous digests' "$work/broken.err" | tail -n 1)
 [[ $rollback_command == *"cp -- "* ]] || fail 'deploy.sh printed no rollback command'

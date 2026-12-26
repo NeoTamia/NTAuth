@@ -207,7 +207,12 @@ vide, N avec sa migration, retour à N-1 par les digests sur le schéma N, N à 
 release dont une migration échoue et le retour arrière par la commande affichée. Entre deux étapes,
 connexion et job email écrits par l'API. Ports `DRILL_HTTPS_PORT` (58943), `DRILL_HTTP_PORT` (58980)
 et `DRILL_REGISTRY_PORT` (58955), en 3 min environ
-([preuve](../docs/operations/evidence/2026-12-26-deploy-rollback-local.md)).
+([preuve](../docs/operations/evidence/2026-12-26-deploy-rollback-local.md)). Il échoue si N-1 ne
+tourne pas sur le schéma N ou si un schéma autre que celui de N reste après le retour arrière ou la
+migration qui échoue (`pg_dump --schema-only`). La CI le rejoue sur chaque pull request qui touche
+une migration ou `drizzle-orm` (`.github/workflows/migration-drill.yaml`, NTAUTH-145) ;
+`DRILL_BUILDER` et `DRILL_CACHE_DIR` y ajoutent un cache BuildKit, `DRILL_SUMMARY_FILE` (par défaut
+`$GITHUB_STEP_SUMMARY`) reçoit le résumé.
 
 `deploy/scripts/alerting-drill.sh` démarre la même stack avec un ntfy jetable en HTTPS
 (`deploy/smoke/compose.alerting.yaml`), simule deux pannes et attend chaque notification, déclenchée
