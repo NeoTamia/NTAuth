@@ -218,8 +218,8 @@ le staging puis la production.
 | NTAUTH-112 | sauvegarde et restauration                 | Done    | timer et copie hors VPS sur l'hôte, exercice en staging (4.5)                |
 | NTAUTH-111 | logs, métriques, alertes                   | ouvert  | tableaux de bord (Grafana, avec NTAUTH-123), alerte simulée sur le VPS (4.6) |
 | NTAUTH-115 | charge et récupération                     | ouvert  | mesure sur le VPS (NTAUTH-125), pannes rejouées en staging (4.7)             |
-| NTAUTH-110 | déploiement VPS, migrations contrôlées     | ouvert  | local fait (6.1) ; premier `deploy.sh` et préflight cosign sur le VPS (4.4)  |
-| NTAUTH-113 | migrations de production et retour arrière | ouvert  | local fait (6.1) ; retour arrière rejoué en staging (4.4)                    |
+| NTAUTH-110 | déploiement VPS, migrations contrôlées     | Done    | local fait (6.1) ; premier `deploy.sh` et préflight cosign sur le VPS (4.4)  |
+| NTAUTH-113 | migrations de production et retour arrière | Done    | local fait (6.1) ; retour arrière rejoué en staging (4.4)                    |
 | NTAUTH-114 | checklist de mise en production            | à faire | la section 4 ; fermé au go                                                   |
 
 ### 6.1 Déploiement et migrations (NTAUTH-110, 113)
