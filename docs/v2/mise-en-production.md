@@ -133,7 +133,8 @@ et un responsable. Les tickets d'origine sont entre parenthèses.
 
 ### 4.7 Charge et modes dégradés (NTAUTH-115, 125)
 
-- [ ] `bun run test:load` sur le VPS cible, seuils SEC-16 tenus, preuve versionnée (NTAUTH-125).
+- [ ] `bun run test:load` sur le VPS cible (au moins 4 vCPU), seuils SEC-16 tenus, preuve versionnée
+      (NTAUTH-125).
 - [ ] Pannes Redis, SMTP et PostgreSQL observées et reprises (`test:chaos`, NTAUTH-134, 136).
 
 ### 4.8 Sécurité (NTAUTH-108)

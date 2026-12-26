@@ -42,6 +42,13 @@ une limite par route avant tout rate limit : 16 Kio pour les routes dont le suje
 (connexion, mot de passe oublié, reset, invitations, `oauth2/token`), 256 Kio pour les policies,
 64 Kio ailleurs. Au-delà, l'API répond `413 PAYLOAD_TOO_LARGE` (RFC 9457).
 
+Dimensionnement : `cpus: 2` pour `api` et pour `postgres` (décision du 2026-12-26), les autres services
+entre 0,1 et 0,75 CPU, soit environ 7 CPU de plafonds cumulés. **Le VPS doit avoir au moins 4 vCPU.**
+À ces limites, la mesure locale à travers la stack tient les seuils SEC-16 à 10 et 25 VU, et
+échoue de justesse à 50 VU sur `effective-policies` en cache chaud
+([`2026-12-25-load-local-stack.md`](../docs/operations/evidence/2026-12-25-load-local-stack.md)). La
+mesure de référence reste celle du VPS (NTAUTH-125).
+
 ## Premier déploiement
 
 1. `cp deploy/production.env.example deploy/production.env`, renseigner les digests, le domaine,
