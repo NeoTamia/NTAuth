@@ -65,7 +65,13 @@ jobs:
             previous=$(git rev-parse "${PREVIOUS:-HEAD^1}^{commit}")
             reason='manual run'
           fi
-          if [[ -z $reason ]]; then
+          if [[ -n $reason ]] && ! git cat-file -e "$previous:deploy/scripts/rollback-drill.sh" 2>/dev/null; then
+            # N-1 predates the v2 deployment (NTAuth v1 on dev before the rewrite, decision D6): it
+            # cannot be deployed by this drill and is never rolled back to.
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+            printf 'Migration drill skipped: N-1 %s predates the v2 deployment tooling.\n' "$previous" \
+              >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -z $reason ]]; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
             printf 'Migration drill skipped: no migration, drizzle-orm or deployment change.\n' >> "$GITHUB_STEP_SUMMARY"
           else
