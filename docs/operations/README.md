@@ -7,4 +7,5 @@
 - [Publication](releases.md) : images signées (cosign keyless, SBOM attesté) et packages npm (TM-12).
 - [Preuves](evidence/) : tests de charge (SEC-16), de panne (SEC-28) et exercices de restauration
   (TM-15) datés.
+- [Registre des traitements](traitements.md) : données personnelles propres à l'exploitation.
 - [Threat model](../security/threat-model.md).

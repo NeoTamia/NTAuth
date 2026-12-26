@@ -16,7 +16,8 @@ BACKUP_DIR=/srv/ntauth/backups BACKUP_RETENTION_DAYS=30 deploy/scripts/prune-bac
 - La base contient des données chiffrées (TOTP, outbox) : une sauvegarde sans `DATA_ENCRYPTION_KEYS`
   ne permet pas de les relire. Sauvegarder les fichiers de `deploy/secrets/` à part, dans un coffre,
   jamais avec les dumps. Aucun token d'invitation ou de reset utilisable n'est dans un dump (SEC-11 :
-  seuls des hash et des payloads chiffrés effacés en fin de vie).
+  seuls des hash et des payloads chiffrés effacés en fin de vie). Les jobs email des 30 derniers
+  jours y gardent un destinataire masqué (`jobs.recipient_hint`, NTAUTH-144), jamais l'adresse.
 - Avec `BACKUP_METRICS_FILE`, une sauvegarde réussie écrit
   `ntauth_backup_last_success_timestamp_seconds` (date du manifeste) dans ce fichier, de façon
   atomique et en `0644`. Un échec ne le touche pas : l'alerte `NTAuthBackupMissing` se déclenche quand
