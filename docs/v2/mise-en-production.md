@@ -103,6 +103,11 @@ et un responsable. Les tickets d'origine sont entre parenthèses.
       GPG privée des sauvegardes dans un coffre hors du VPS.
 - [ ] `BETTER_AUTH_SECRET` (singulier) absent ; `SMTP_ALLOW_INSECURE` absent.
 - [ ] Rotation de `BETTER_AUTH_SECRETS` répétée une fois en staging, audit `auth.secret.rotated` lu.
+- [ ] Sous Coolify (NTAUTH-146, `deploy/README.md#coolify`) : projets Infisical `ntauth-shared`,
+      `ntauth-api`, `ntauth-worker` ; machine identities `ntauth-api` et `ntauth-worker` en Universal
+      Auth, rôle d'organisation `No Access`, `Viewer` de leurs seuls projets, IP de confiance limitées
+      au serveur ; client secrets, mots de passe PostgreSQL et Redis, `NTFY_*` et `WATCHDOG_URL` en
+      variables verrouillées de la ressource ; droits « Read secrets » de l'équipe Coolify revus.
 
 ### 4.3 Images et chaîne d'approvisionnement (NTAUTH-109, 131)
 
@@ -129,6 +134,14 @@ et un responsable. Les tickets d'origine sont entre parenthèses.
       ou `drizzle-orm` (NTAUTH-145, `.github/workflows/migration-drill.yaml`) ; validé en local le
       2026-12-26, à constater sur la première pull request réelle.
 - [ ] Fiche de chaque migration de la release lue (`docs/operations/migrations.md`).
+- [ ] Sous Coolify : ressource Docker Compose en mode **Raw** sur `compose.coolify.yaml`, « Preserve
+      Repository During Deployment » activé, `EDGE_NETWORK` égal à l'UUID de la ressource ;
+      pre-deployment command (dump, conteneur `postgres`) et post-deployment command (`/ready`,
+      conteneur `api`) saisies ; `PREFLIGHT_SCOPE=images IMAGE_VARIANT=infisical preflight.sh` vert
+      sur les digests ; `deploy/coolify/verify.sh` vert après chaque déploiement ; retour arrière par
+      les digests précédents répété une fois. Fait en local le 2026-12-26 derrière un
+      `caddy-docker-proxy` et un Infisical officiel jetables
+      ([preuve](../operations/evidence/2026-12-26-coolify-infisical-local.md)) ; reste le serveur réel.
 - [ ] P1 : `bootstrap-admin`, enrôlement TOTP de l'administrateur (P2), `seed-ntscout`.
 - [ ] `openid-configuration` : issuer exact ; JWKS avec la première clé de signature.
 
@@ -260,6 +273,17 @@ consultatif, et chaque migration a son `down.sql` testé (SEC-10) : pas de conte
 
 Constat de l'exercice : les secrets en `0600` ne sont pas lisibles par Alertmanager (`nobody`) ; ses
 trois secrets passent en `0640` groupe 65534, et le compte de déploiement doit avoir l'uid 1000.
+
+NTAUTH-146 (décision du propriétaire du 2026-12-26 : Coolify, puis NTAcorn, et Infisical par
+`infisical run`) : images `ntauth-api-infisical` et `ntauth-worker-infisical` (CLI 0.46.4 épinglée par
+SHA-256, entrypoint qui n'expose ni le client secret ni l'access token à l'application), publiées et
+signées par `oci.yaml` ; `compose.coolify.yaml` généré depuis `compose.production.yaml` (mode Raw,
+aucun port publié, labels `caddy-docker-proxy`) ; le Caddy de NTAuth reste derrière celui de Coolify
+avec les mêmes routes (`deploy/caddy/routes.caddy`) et ne croit `X-Forwarded-For` que depuis le réseau
+du proxy ; PostgreSQL, Redis et Alertmanager gardent leurs secrets en variables Coolify (ni la base ni
+les alertes ne dépendent d'Infisical). Essai local `deploy/scripts/coolify-trial.sh`
+([preuve](../operations/evidence/2026-12-26-coolify-infisical-local.md)). `deploy.sh` reste le
+runbook sans Coolify.
 
 Reste, sur le VPS (checklist 4.4) : compte de déploiement et droits des secrets, `cosign` et `jq`
 installés, premier déploiement par `deploy.sh` avec la vérification cosign des images de release,
