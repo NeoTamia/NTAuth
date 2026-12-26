@@ -25,11 +25,18 @@ export function base32Encode(bytes: Uint8Array): string {
   return output;
 }
 
+/** Drops the trailing `=` padding with a loop: a `/=+$/` regex is quadratic on long `=` runs. */
+function withoutPadding(input: string): string {
+  let end = input.length;
+  while (end > 0 && input[end - 1] === "=") end -= 1;
+  return input.slice(0, end);
+}
+
 export function base32Decode(input: string): Uint8Array {
   let bits = 0;
   let value = 0;
   const output: number[] = [];
-  for (const character of input.replace(/=+$/, "").toUpperCase()) {
+  for (const character of withoutPadding(input).toUpperCase()) {
     const index = BASE32.indexOf(character);
     if (index < 0) throw new Error("Invalid base32 secret");
     value = ((value << 5) | index) & 0xffff;

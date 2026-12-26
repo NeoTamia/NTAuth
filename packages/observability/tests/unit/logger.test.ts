@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createLogger, createMemoryLogger } from "@/logger";
+import { createLogger, createMemoryLogger, sanitizeLogField } from "@/logger";
 
 describe("structured logger", () => {
   test("writes one JSON line with time, level, service and event", () => {
@@ -27,6 +27,16 @@ describe("structured logger", () => {
     expect(line).toMatchObject({ password: "[REDACTED]", refreshToken: "[REDACTED]", code: "[REDACTED]" });
     expect(line?.databaseUrl).toBe("postgres://[REDACTED]@db/app");
     expect(JSON.stringify(line)).not.toContain("hunter2");
+  });
+
+  test("SEC-31 redacts URL credentials in linear time, whatever precedes the scheme", () => {
+    expect(sanitizeLogField("target", "see 1http://user:pass@host/x")).toBe("see 1http://[REDACTED]@host/x");
+    expect(sanitizeLogField("target", "a+b.c-d://u:p@h")).toBe("a+b.c-d://[REDACTED]@h");
+    const started = performance.now();
+    sanitizeLogField("target", `${"a".repeat(50_000)}!`);
+    sanitizeLogField("target", "a1".repeat(25_000));
+    sanitizeLogField("target", `a://${"x".repeat(50_000)}`);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 
   test("drops non-scalar values, bounds strings and rejects free-form event names", () => {

@@ -25,7 +25,10 @@ const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error:
 // `errorCode` and `statusCode` stay readable: only a bare `code` (OAuth code, TOTP code) is secret.
 const SECRET_KEY =
   /authorization|cookie|credential|password|passphrase|secret|token|signature|verifier|totp|^sig$|^code$|^otp$|api_?key/i;
-const URI_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
+// A scheme starts only where no scheme character precedes it, so each run of scheme characters is
+// tried once: linear time on any input (CodeQL js/polynomial-redos). A run may start with digits or
+// `+.-`, as in `1http://`, which the scheme rule rejects but which must still be redacted.
+const URI_CREDENTIALS = /(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
 const EVENT_NAME = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*$/;
 const MAX_STRING = 256;
 
