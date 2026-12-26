@@ -1,0 +1,53 @@
+# Routing of NTAuth (SEC-33), shared by the edge Caddyfile (Caddy alone in front, ports 80 and 443)
+# and deploy/coolify/Caddyfile (behind the Caddy of Coolify or NTAcorn). One public origin: the
+# browser only talks to it, and the issuer is https://{$NTAUTH_DOMAIN}/api/auth (SEC-01).
+#
+# - /api/* and /.well-known/* go to the API, everything else to Nuxt;
+# - /metrics, /health and /ready are internal (Prometheus scrapes api:8080 and worker:8081 on the
+#   Compose networks): refused here whatever the path prefix;
+# - X-Forwarded-For is set to {client_ip} and -Proto and -Host are overwritten, never passed
+#   through. {client_ip} is the TCP peer, unless the peer is one of the Caddyfile's
+#   trusted_proxies (the edge Caddyfile has none); the API trusts the header only from this
+#   container (TRUSTED_PROXY_CIDRS, SEC-32);
+# - request bodies stop at 1 MiB for every route, Nuxt included, chunked or HTTP/2 bodies without a
+#   length too (413): the API's own ceiling, so neither upstream buffers more (V2-NV1).
+
+(upstream_headers) {
+	header_up X-Forwarded-For {client_ip}
+	header_up X-Forwarded-Proto https
+	header_up X-Forwarded-Host {host}
+	header_up -X-Real-IP
+	header_up -Forwarded
+}
+
+(ntauth_routes) {
+	encode zstd gzip
+
+	request_body {
+		max_size 1MiB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		-Server
+	}
+
+	@internal path /metrics /metrics/* /health /ready /api/metrics /api/health /api/ready
+	respond @internal 404
+
+	handle /api/* {
+		reverse_proxy api:8080 {
+			import upstream_headers
+		}
+	}
+	handle /.well-known/* {
+		reverse_proxy api:8080 {
+			import upstream_headers
+		}
+	}
+	handle {
+		reverse_proxy web:3000 {
+			import upstream_headers
+		}
+	}
+}

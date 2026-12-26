@@ -181,3 +181,5 @@ jobs:
       # Backup script with stand-ins for docker and gpg (the metric NTAuthBackupMissing reads), and
       # the selection and checks of the npm release.
       - run: bun test tooling/operations tooling/release
+      # compose.coolify.yaml is generated (NTAUTH-146): it must match its two sources.
+      - run: deploy/coolify/render.sh --check
