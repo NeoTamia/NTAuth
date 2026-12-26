@@ -55,25 +55,15 @@ admin_password=$(openssl rand -base64 24)
 curl_public() {
   curl --silent --show-error --insecure --resolve "$domain:$port:127.0.0.1" "$@"
 }
-failures=0
-check() {
-  local name=$1 expected=$2 actual=$3
-  if [[ $actual == "$expected" ]]; then printf 'ok   %s\n' "$name"; else
-    printf 'FAIL %s: expected %s, got %s\n' "$name" "$expected" "$actual"
-    failures=$((failures + 1))
-  fi
-}
+# shellcheck source=deploy/scripts/lib/checks.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib/checks.sh"
 
 base="https://$domain:$port"
-check "discovery 200" 200 "$(curl_public -o /dev/null -w '%{http_code}' "$base/.well-known/openid-configuration")"
+# Shared with deploy.sh: discovery, exact issuer, /metrics, /health and /ready refused.
+public_checks "$base" "$domain"
 check "discovery is JSON" application/json \
   "$(curl_public -o /dev/null -w '%{content_type}' "$base/.well-known/openid-configuration" | cut -d';' -f1)"
-check "issuer is the public origin" "https://$domain/api/auth" \
-  "$(curl_public "$base/.well-known/openid-configuration" | sed -E 's/.*"issuer":"([^"]+)".*/\1/')"
-check "JWKS 200 with one key" 1 "$(curl_public "$base/api/auth/jwks" | grep -o '"kid"' | wc -l | tr -d ' ')"
-check "/metrics refused" 404 "$(curl_public -o /dev/null -w '%{http_code}' "$base/metrics")"
-check "/api/metrics refused" 404 "$(curl_public -o /dev/null -w '%{http_code}' "$base/api/metrics")"
-check "/ready not public" 404 "$(curl_public -o /dev/null -w '%{http_code}' "$base/ready")"
+check "JWKS 200 with one key" 1 "$(jwks_key_count "$base")"
 check "/sign-in served by Nuxt" 200 "$(curl_public -o /dev/null -w '%{http_code}' "$base/sign-in")"
 check "Nuxt HTML" text/html "$(curl_public -o /dev/null -w '%{content_type}' "$base/sign-in" | cut -d';' -f1)"
 check "API problem without session" 401 "$(curl_public -o /dev/null -w '%{http_code}' "$base/api/v1/me")"
