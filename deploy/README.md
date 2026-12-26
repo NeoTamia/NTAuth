@@ -51,27 +51,36 @@ mesure de référence reste celle du VPS (NTAUTH-125).
 
 ## Premier déploiement
 
-1. `cp deploy/production.env.example deploy/production.env`, renseigner les digests, le domaine,
-   l'email ACME et le SMTP. Le worker exige TLS : STARTTLS obligatoire sur 587, ou
+1. `cp deploy/production.env.example deploy/production.env` (`chmod 0600`), renseigner les digests
+   (vérifiés par `deploy/scripts/preflight.sh`, voir 3), le domaine, l'email ACME et le SMTP ; garder
+   `NTAUTH_ENVIRONMENT=production`. Le worker exige TLS : STARTTLS obligatoire sur 587, ou
    `SMTP_SECURE=true` pour le TLS implicite sur 465 (TLS 1.2 minimum). Un relais qui n'annonce pas
    STARTTLS fait échouer l'envoi avant l'authentification (`jobs.last_error_code = SMTP_TLS`, job réessayé).
    `SMTP_ALLOW_INSECURE=true` (SMTP en clair) n'existe que pour le Mailpit de développement et de
    test : le worker refuse de démarrer avec sous `NODE_ENV=production`.
-2. Créer `deploy/secrets/` (`chmod 700`), un fichier par secret, sans retour à la ligne, lisibles par
-   les conteneurs :
+2. Créer `deploy/secrets/` (`chmod 700`, au compte de déploiement), un fichier par secret, écrit avec
+   `printf '%s'` (sans retour à la ligne final), lisible par le conteneur qui le lit :
 
-   | Fichier                | Contenu                                                 |
-   | ---------------------- | ------------------------------------------------------- |
-   | `postgres_password`    | `openssl rand -hex 24`                                  |
-   | `database_url`         | `postgres://ntauth:<mot de passe>@postgres:5432/ntauth` |
-   | `redis_password`       | `openssl rand -hex 24`                                  |
-   | `redis_url`            | `redis://:<mot de passe>@redis:6379`                    |
-   | `better_auth_secrets`  | `1:<openssl rand -base64 32>`                           |
-   | `data_encryption_keys` | `v1:<openssl rand -base64 32>`                          |
-   | `smtp_password`        | mot de passe SMTP (vide si aucun)                       |
-   | `ntfy_url`             | URL du topic d'alerte, `https://<serveur ntfy>/<topic>` |
-   | `ntfy_token`           | jeton d'accès ntfy (`tk_...`) du compte qui publie      |
-   | `watchdog_url`         | URL de ping de la veille externe (NTAUTH-143)           |
+   | Fichier                | Contenu                                                 | Lu par (utilisateur)  | Droits               |
+   | ---------------------- | ------------------------------------------------------- | --------------------- | -------------------- |
+   | `postgres_password`    | `openssl rand -hex 24`                                  | postgres (root)       | `0600`               |
+   | `database_url`         | `postgres://ntauth:<mot de passe>@postgres:5432/ntauth` | api, worker (`bun`)   | `0600`, uid 1000     |
+   | `redis_password`       | `openssl rand -hex 24`                                  | redis (root)          | `0600`               |
+   | `redis_url`            | `redis://:<mot de passe>@redis:6379`                    | api (`bun`)           | `0600`, uid 1000     |
+   | `better_auth_secrets`  | `1:<openssl rand -base64 32>`                           | api (`bun`)           | `0600`, uid 1000     |
+   | `data_encryption_keys` | `v1:<openssl rand -base64 32>`                          | api, worker (`bun`)   | `0600`, uid 1000     |
+   | `smtp_password`        | mot de passe SMTP (vide si aucun)                       | worker (`bun`)        | `0600`, uid 1000     |
+   | `ntfy_url`             | URL du topic d'alerte, `https://<serveur ntfy>/<topic>` | alertmanager (nobody) | `0640`, groupe 65534 |
+   | `ntfy_token`           | jeton d'accès ntfy (`tk_...`) du compte qui publie      | alertmanager (nobody) | `0640`, groupe 65534 |
+   | `watchdog_url`         | URL de ping de la veille externe (NTAUTH-143)           | alertmanager (nobody) | `0640`, groupe 65534 |
+
+   Compose monte chaque fichier tel quel (propriétaire et droits de l'hôte) : un fichier `0600`
+   n'est lisible que par son propriétaire et par root. Les images `api` et `worker` lisent en `bun`
+   (uid 1000) : **le compte de déploiement doit avoir l'uid 1000**, sinon l'API ne lit pas ses
+   secrets. Alertmanager lit en `nobody` (65534) : `sudo chgrp 65534 deploy/secrets/{ntfy_url,ntfy_token,watchdog_url}`
+   et `chmod 0640`. Le dossier `0700` empêche tout autre compte de l'hôte d'y accéder. Mesuré le
+   2026-12-26 ([preuve](../docs/operations/evidence/2026-12-26-deploy-rollback-local.md)) ;
+   `preflight.sh` vérifie ces droits.
 
    Sauvegarder ces fichiers dans un coffre : sans eux, les données chiffrées d'une sauvegarde sont
    illisibles. Ne jamais définir `BETTER_AUTH_SECRET` (singulier) : l'API refuse de démarrer.
@@ -107,13 +116,15 @@ mesure de référence reste celle du VPS (NTAUTH-125).
    chemin se donne par `NODE_EXPORTER_TEXTFILE_DIR` dans `deploy/production.env`, avec le même
    `BACKUP_METRICS_FILE` dans `/etc/ntauth/backup.env`.
 
-3. Démarrer :
+3. Démarrer avec `deploy/scripts/deploy.sh` (voir [Mises à jour](#mises-à-jour-et-retour-arrière)) :
 
    ```sh
+   CONFIRM_DEPLOY=yes BACKUP_GPG_RECIPIENT=<clé> deploy/scripts/deploy.sh
    compose="docker compose --env-file deploy/production.env -f compose.production.yaml"
-   $compose pull
-   $compose up -d --wait --wait-timeout 240
    ```
+
+   Sur une base vide il ne sauvegarde rien et ne vérifie pas encore le JWKS (la première clé vient
+   de P1, juste après). `preflight.sh` seul se lance aussi à la main, avant de déployer.
 
 4. P1, une seule fois : premier administrateur et première clé de signature (SEC-35), puis le
    client NTScout.
@@ -145,9 +156,41 @@ Un administrateur seul qui a perdu son appareil TOTP : `$compose exec -e DATABAS
 
 ## Mises à jour et retour arrière
 
-Remplacer les digests puis `$compose up -d --wait`. Les migrations restent rétrocompatibles : un
-retour arrière remet les digests précédents et ne défait aucune migration (`down.sql` existe pour un
-retour opérateur exceptionnel, après sauvegarde). Ne jamais supprimer le volume `postgres-data`.
+Remplacer les trois digests dans `deploy/production.env`, lire la fiche de chaque nouvelle migration
+([`docs/operations/migrations.md`](../docs/operations/migrations.md)), puis :
+
+```sh
+CONFIRM_DEPLOY=yes BACKUP_GPG_RECIPIENT=<clé> BACKUP_METRICS_FILE=<fichier .prom> deploy/scripts/deploy.sh
+```
+
+Le script, dans l'ordre :
+
+1. `preflight.sh` : les trois variables sont des digests `sha256:` complets ; la signature cosign
+   et l'attestation SBOM de chaque digest sont valides pour l'identité du workflow `oci.yaml` d'un
+   tag de release (`docs/operations/releases.md`) ; secrets présents, non vides (sauf
+   `smtp_password`), sans retour à la ligne final, droits ci-dessus ; `BETTER_AUTH_SECRET` et
+   `SMTP_ALLOW_INSECURE` absents ; `CADDY_TLS` différent de `internal` ; dossier du node exporter ;
+   4 Gio libres (`PREFLIGHT_MIN_FREE_MB`) pour Docker et les sauvegardes ; Compose valide, toutes ses
+   images épinglées par digest. Il signale tous les problèmes, sans afficher de secret, et sort en
+   erreur. `PREFLIGHT_SKIP_SIGNATURES=yes` saute cosign pour des images construites localement : il
+   est refusé quand `NTAUTH_ENVIRONMENT` (absent : `production`) ou `NODE_ENV` vaut `production` ;
+2. copie datée `0600` de `production.env` dans `deploy/releases/` et ligne dans
+   `deploy/releases/history` (résultat, digest de l'API, dernière migration) ;
+3. `pull` de toutes les images, puis PostgreSQL et Redis seuls ;
+4. sauvegarde chiffrée (`backup-postgres.sh`) avant tout démarrage d'API sur une base non vide,
+   puisque l'API applique ses migrations en démarrant ;
+5. `up -d --wait` (`DEPLOY_WAIT_TIMEOUT`, 240 s) ;
+6. vérifications : issuer exact de `openid-configuration`, JWKS non vide, `/metrics`, `/health` et
+   `/ready` (et leurs variantes `/api/...`) en `404` à travers Caddy, `/ready` de l'API et du worker
+   en interne. Le domaine doit résoudre vers le VPS depuis le VPS lui-même ; sinon
+   `DEPLOY_RESOLVE=127.0.0.1`.
+
+En cas d'échec, il affiche la commande exacte de retour arrière : remettre la dernière release
+réussie aux autres digests, puis relancer `deploy.sh`. Le retour arrière ne défait aucune migration :
+la version précédente tourne sur le nouveau schéma (règles expand/contract, mesuré localement le
+2026-12-26). Un `down.sql` n'est qu'un recours exceptionnel, après sauvegarde, selon la fiche de la
+migration. Ne jamais supprimer le volume `postgres-data`. Indisponibilité mesurée localement : environ
+1 s par déploiement (remplacement des conteneurs), plus la durée des migrations.
 
 ## Test de fumée
 
@@ -156,6 +199,15 @@ retour opérateur exceptionnel, après sauvegarde). Ne jamais supprimer le volum
 public (SEC-33) et les trois cibles Prometheus, puis supprime le projet et ses volumes. Les secrets
 ntfy et `watchdog_url` y visent des URL injoignables. `SMOKE_PROJECT`, `SMOKE_HTTPS_PORT` et `SMOKE_HTTP_PORT`
 changent le projet et les ports.
+
+`deploy/scripts/rollback-drill.sh <commit N-1> <commit N>` construit les images des deux commits,
+les pousse dans un registre jetable sur `127.0.0.1` (de vrais digests), puis déploie avec
+`deploy.sh` (`deploy/smoke/compose.drill.yaml`, secrets aux droits de production) : N-1 sur base
+vide, N avec sa migration, retour à N-1 par les digests sur le schéma N, N à nouveau, puis une
+release dont une migration échoue et le retour arrière par la commande affichée. Entre deux étapes,
+connexion et job email écrits par l'API. Ports `DRILL_HTTPS_PORT` (58943), `DRILL_HTTP_PORT` (58980)
+et `DRILL_REGISTRY_PORT` (58955), en 3 min environ
+([preuve](../docs/operations/evidence/2026-12-26-deploy-rollback-local.md)).
 
 `deploy/scripts/alerting-drill.sh` démarre la même stack avec un ntfy jetable en HTTPS
 (`deploy/smoke/compose.alerting.yaml`), simule deux pannes et attend chaque notification, déclenchée
@@ -173,5 +225,5 @@ stack de production, voir
 
 ## Exploitation
 
-Voir [`docs/operations/`](../docs/operations/README.md) : rotation des secrets, sauvegardes,
-alertes.
+Voir [`docs/operations/`](../docs/operations/README.md) : migrations et retour arrière
+([`migrations.md`](../docs/operations/migrations.md)), rotation des secrets, sauvegardes, alertes.

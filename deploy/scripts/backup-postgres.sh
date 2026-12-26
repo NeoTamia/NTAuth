@@ -9,7 +9,8 @@
 set -euo pipefail
 
 backup_dir=${BACKUP_DIR:-./backups}
-compose_file=${COMPOSE_FILE:-compose.production.yaml}
+# Compose reads COMPOSE_FILE itself: one file, or several separated by `:` (deploy/scripts/deploy.sh).
+export COMPOSE_FILE=${COMPOSE_FILE:-compose.production.yaml}
 environment_file=${ENVIRONMENT_FILE:-deploy/production.env}
 recipient=${BACKUP_GPG_RECIPIENT:?set BACKUP_GPG_RECIPIENT}
 metrics_file=${BACKUP_METRICS_FILE:-}
@@ -22,7 +23,7 @@ umask 077
 mkdir -p "$backup_dir"
 trap 'rm -f -- "$partial" "$metrics_partial"' EXIT
 
-docker compose --env-file "$environment_file" -f "$compose_file" exec -T postgres \
+docker compose --env-file "$environment_file" exec -T postgres \
   pg_dump --username ntauth --dbname ntauth --format custom --compress=9 --no-owner --no-acl \
   | gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$partial"
 

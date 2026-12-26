@@ -22,4 +22,8 @@ nook.local.toml
 
 deploy/secrets/
 deploy/production.env
+# Dated copies of production.env written by deploy/scripts/deploy.sh (rollback by digests).
+deploy/releases/
+# Default BACKUP_DIR of deploy/scripts/backup-postgres.sh.
+/backups/
 /apps/api/.schema-contract*/
