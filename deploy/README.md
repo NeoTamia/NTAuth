@@ -75,19 +75,24 @@ mesure de référence reste celle du VPS (NTAUTH-125).
    Sauvegarder ces fichiers dans un coffre : sans eux, les données chiffrées d'une sauvegarde sont
    illisibles. Ne jamais définir `BETTER_AUTH_SECRET` (singulier) : l'API refuse de démarrer.
 
-   Topic ntfy des alertes (`docs/operations/alerts.md#notifications`) : un nom long et aléatoire
-   (`ntauth-alerts-$(openssl rand -hex 12)`), qui ne sert qu'à NTAuth, et un compte ntfy dédié qui
-   n'a que le droit d'écrire sur ce topic.
-   - Serveur ntfy auto-hébergé (avec `auth-file` et `auth-default-access: deny-all`) :
-     `ntfy user add ntauth-alerts`, `ntfy access ntauth-alerts <topic> write-only`, puis
-     `ntfy token add ntauth-alerts` ; le téléphone s'abonne avec un autre compte en lecture seule.
-   - ntfy.sh : un compte, le topic réservé si l'offre le permet (sinon le nom aléatoire est la seule
-     protection : quiconque le connaît peut lire les alertes), un jeton créé dans les réglages du
-     compte.
+   Serveur ntfy des alertes (`docs/operations/alerts.md#notifications`, décision du 2026-12-26) :
+   **ntfy auto-hébergé, hors du VPS de NTAuth**, sinon il tomberait avec lui. Sur ce serveur :
+   - `auth-file` défini et `auth-default-access: deny-all` (aucun accès anonyme), derrière HTTPS ;
+   - un topic au nom long et aléatoire (`ntauth-alerts-$(openssl rand -hex 12)`), qui ne sert qu'à
+     NTAuth ;
+   - un compte en écriture seule sur ce topic, et son jeton : `ntfy user add ntauth-alerts`,
+     `ntfy access ntauth-alerts <topic> write-only`, `ntfy token add ntauth-alerts` ;
+   - un autre compte, en lecture seule sur ce topic (`read-only`), pour le téléphone d'astreinte.
 
    `printf '%s' 'https://ntfy.example.com/<topic>' > deploy/secrets/ntfy_url` et
    `printf '%s' 'tk_...' > deploy/secrets/ntfy_token`, sans retour à la ligne. Un jeton ntfy donne
-   tous les droits du compte : d'où le compte dédié.
+   tous les droits de son compte : d'où le compte dédié, limité à l'écriture sur ce seul topic.
+
+   Si le propriétaire passe à Apprise (envisagé, non retenu) : une API Apprise, elle aussi hors du
+   VPS, avec les destinations dans sa configuration ; Alertmanager poste sur
+   `https://<apprise>/notify/<clé>` par un `webhook_configs` dont le `payload` (Alertmanager 0.35)
+   met en forme `title` et `body` ; `ntfy_url` devient l'URL de cette clé, et l'en-tête
+   `X-Template` de ntfy disparaît.
 
    Répertoire du collecteur textfile, lu par le service `node-exporter` (il doit exister avant le
    démarrage, Docker ne le crée pas) et écrit par la sauvegarde (`docs/operations/backups.md`) :

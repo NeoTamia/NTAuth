@@ -9,7 +9,11 @@ exposées par le proxy public (SEC-33). Les journaux sont du JSON à événement
 
 ## Notifications
 
-Récepteur : un topic ntfy (décision du 2026-12-25). Alertmanager 0.35 n'a pas d'intégration ntfy :
+Récepteur : un topic ntfy (décision du 2026-12-25), sur un **serveur ntfy auto-hébergé hors du VPS
+de NTAuth** (décision du 2026-12-26) : contrôle d'accès actif avec `deny-all` par défaut, un compte en
+écriture seule sur le topic dont le jeton sert à Alertmanager, un compte en lecture seule pour le
+téléphone (mise en place : [`deploy/README.md`](../../deploy/README.md#premier-déploiement)).
+Alertmanager 0.35 n'a pas d'intégration ntfy :
 il poste son webhook standard (`webhook_configs`) sur l'URL du topic, avec l'en-tête
 `X-Template: alertmanager`, et ntfy (2.39) le met en forme avec son template intégré. Sur le
 téléphone :
@@ -32,6 +36,9 @@ Un envoi en échec est réessayé jusqu'au tour suivant du groupe, puis journali
 (`Notify for alerts failed`) et compté dans `alertmanager_notifications_failed_total`. Personne
 n'est prévenu si Alertmanager lui-même, ou l'hôte, tombe : voir les décisions ouvertes de
 NTAUTH-142 (veille externe).
+
+Apprise (envisagé, non retenu) se brancherait par un `webhook_configs` vers son API, avec un
+`payload` qui produit `title` et `body` : voir `deploy/README.md`.
 
 Exercice local de bout en bout : `deploy/scripts/alerting-drill.sh` (ntfy jetable en HTTPS, API
 arrêtée, métrique de sauvegarde absente puis trop vieille, chaque alerte reçue puis résolue).
