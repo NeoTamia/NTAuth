@@ -27,8 +27,8 @@ avant usage (`docs/operations/releases.md`).
 Le proxy (`deploy/caddy/Caddyfile`) envoie `/api/*` et `/.well-known/*` à l'API et le reste à Nuxt,
 refuse `/metrics`, `/health` et `/ready` (`404`), écrase `X-Forwarded-For`, `-Proto` et `-Host`, ajoute
 HSTS et retire `Server`. Prometheus, Alertmanager et le node exporter ne publient aucun port et ne
-sont pas routés par Caddy (SEC-33) ; Alertmanager rejoint `egress` pour joindre ntfy, comme le worker
-pour le SMTP. Les trois tournent sans privilège (`nobody`), système de fichiers en lecture seule,
+sont pas routés par Caddy (SEC-33) ; Alertmanager rejoint `egress` pour joindre ntfy et la veille
+externe, comme le worker pour le SMTP. Les trois tournent sans privilège (`nobody`), système de fichiers en lecture seule,
 données dans les volumes `prometheus-data` (rétention 15 jours ou 1 Go, au premier atteint :
 `PROMETHEUS_RETENTION_TIME`, `PROMETHEUS_RETENTION_SIZE`) et `alertmanager-data` (silences et journal
 des notifications, 5 jours). L'API ne lit `X-Forwarded-For` que depuis l'adresse du proxy
@@ -71,6 +71,7 @@ mesure de référence reste celle du VPS (NTAUTH-125).
    | `smtp_password`        | mot de passe SMTP (vide si aucun)                       |
    | `ntfy_url`             | URL du topic d'alerte, `https://<serveur ntfy>/<topic>` |
    | `ntfy_token`           | jeton d'accès ntfy (`tk_...`) du compte qui publie      |
+   | `watchdog_url`         | URL de ping de la veille externe (NTAUTH-143)           |
 
    Sauvegarder ces fichiers dans un coffre : sans eux, les données chiffrées d'une sauvegarde sont
    illisibles. Ne jamais définir `BETTER_AUTH_SECRET` (singulier) : l'API refuse de démarrer.
@@ -93,6 +94,12 @@ mesure de référence reste celle du VPS (NTAUTH-125).
    `https://<apprise>/notify/<clé>` par un `webhook_configs` dont le `payload` (Alertmanager 0.35)
    met en forme `title` et `body` ; `ntfy_url` devient l'URL de cette clé, et l'en-tête
    `X-Template` de ntfy disparaît.
+
+   Veille externe (NTAUTH-143, `docs/operations/alerts.md#veille-externe`) : un dead man's switch
+   hors du VPS (healthchecks.io, moniteur « push » d'Uptime Kuma ou équivalent, au choix du
+   propriétaire), qui prévient par un canal indépendant de NTAuth quand les pings cessent. Régler la
+   vérification sur une période de 2 min et une tolérance de 5 min, puis
+   `printf '%s' 'https://hc-ping.com/<uuid>' > deploy/secrets/watchdog_url` (l'URL est le secret).
 
    Répertoire du collecteur textfile, lu par le service `node-exporter` (il doit exister avant le
    démarrage, Docker ne le crée pas) et écrit par la sauvegarde (`docs/operations/backups.md`) :
@@ -128,7 +135,9 @@ mesure de référence reste celle du VPS (NTAUTH-125).
    `"health":"up"`), puis une alerte réelle : `$compose stop api`, attendre la notification
    `NTAuthApiDown` sur le téléphone (3 min environ), `$compose start api`, attendre `Resolved`.
    Tant que la première sauvegarde n'a pas tourné, `NTAuthBackupMissing` se déclenche au bout de
-   30 min : c'est attendu (`docs/operations/backups.md`).
+   30 min : c'est attendu (`docs/operations/backups.md`). Le service de veille externe doit montrer
+   un ping toutes les 2 min ; `$compose stop alertmanager` doit le faire alerter après sa
+   tolérance, puis `$compose start alertmanager`.
 
 Un administrateur seul qui a perdu son appareil TOTP : `$compose exec -e DATABASE_URL_FILE=/run/secrets/database_url
 -e DATA_ENCRYPTION_KEYS_FILE=/run/secrets/data_encryption_keys api bun cli/reset-mfa.js --email <email>`
@@ -145,12 +154,17 @@ retour opérateur exceptionnel, après sauvegarde). Ne jamais supprimer le volum
 `deploy/scripts/smoke-production.sh` construit les images, démarre cette Compose (projet
 `ntauth-smoke`, CA interne de Caddy, proxy sur `127.0.0.1:58443`), exécute P1, vérifie le routage
 public (SEC-33) et les trois cibles Prometheus, puis supprime le projet et ses volumes. Les secrets
-ntfy y visent un topic injoignable. `SMOKE_PROJECT`, `SMOKE_HTTPS_PORT` et `SMOKE_HTTP_PORT`
+ntfy et `watchdog_url` y visent des URL injoignables. `SMOKE_PROJECT`, `SMOKE_HTTPS_PORT` et `SMOKE_HTTP_PORT`
 changent le projet et les ports.
 
 `deploy/scripts/alerting-drill.sh` démarre la même stack avec un ntfy jetable en HTTPS
 (`deploy/smoke/compose.alerting.yaml`), simule deux pannes et attend chaque notification, déclenchée
 puis résolue (`docs/operations/alerts.md#notifications`), en 15 min environ.
+
+`deploy/scripts/watchdog-drill.sh` démarre Prometheus et Alertmanager avec un dead man's switch
+jetable (`deploy/smoke/compose.watchdog.yaml`), vérifie le ping `Watchdog` régulier, puis qu'il
+cesse quand Alertmanager ou Prometheus s'arrête (`docs/operations/alerts.md#veille-externe`), en
+20 min environ.
 
 `deploy/smoke/compose.load.yaml` prépare une stack au test de charge `tooling/load/run.ts --target`
 (base `ntauth_loadtest` et Redis publiés sur `127.0.0.1`, plafonds par IP relevés) : jamais sur la

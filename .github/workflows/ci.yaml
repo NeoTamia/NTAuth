@@ -176,6 +176,8 @@ jobs:
           amtool check-config /etc/alertmanager/alertmanager.yml
           test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=critical)" = ntfy-critical
           test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=warning)" = ntfy
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml alertname=Watchdog severity=none)" = watchdog
+          test "$(amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml alertname=NTAuthApiDown severity=critical)" = ntfy-critical
       # Backup script with stand-ins for docker and gpg (the metric NTAuthBackupMissing reads), and
       # the selection and checks of the npm release.
       - run: bun test tooling/operations tooling/release

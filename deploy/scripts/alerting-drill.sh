@@ -48,6 +48,7 @@ printf 'v1:%s' "$(random)" > "$SMOKE_SECRETS_DIR/data_encryption_keys"
 printf '' > "$SMOKE_SECRETS_DIR/smtp_password"
 : > "$SMOKE_SECRETS_DIR/ntfy_url"
 : > "$SMOKE_SECRETS_DIR/ntfy_token"
+printf 'https://watchdog.invalid/ping/ntauth-drill' > "$SMOKE_SECRETS_DIR/watchdog_url"
 chmod 0644 "$SMOKE_SECRETS_DIR"/*
 mkdir -m 0755 "$NODE_EXPORTER_TEXTFILE_DIR"
 sed -E 's/^( +for: ).*/\11m/' deploy/observability/alerts.yml > "$DRILL_RULES_DIR/alerts.yml"
@@ -122,7 +123,8 @@ log "fresh backup metric"
 wait_for "Resolved: NTAuthBackupMissing" 2
 
 am_metrics=$("${compose[@]}" exec -T prometheus wget -qO- http://alertmanager:9093/metrics)
-printf '\nAlertmanager webhook: %s notifications, %s failed\n' \
+# Both webhook receivers count here: the watchdog one points to an unreachable URL in this drill.
+printf '\nAlertmanager webhooks (ntfy and watchdog): %s notifications, %s failed\n' \
   "$(awk '/^alertmanager_notifications_total\{integration="webhook"/ {print $2}' <<<"$am_metrics")" \
   "$(awk '/^alertmanager_notifications_failed_total\{integration="webhook"/ {n += $2} END {print n}' <<<"$am_metrics")"
 printf '\nNotifications received on the topic (UTC):\n\n'

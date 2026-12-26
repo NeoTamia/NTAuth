@@ -262,6 +262,7 @@ services:
     secrets:
       - ntfy_url
       - ntfy_token
+      - watchdog_url
     volumes:
       - ./deploy/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - alertmanager-data:/alertmanager
@@ -269,7 +270,7 @@ services:
       - "9093"
     networks:
       - data
-      # Outbound HTTPS to ntfy only.
+      # Outbound HTTPS to ntfy and to the dead man's switch.
       - egress
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:9093/-/ready"]
@@ -352,3 +353,5 @@ secrets:
     file: ./deploy/secrets/ntfy_url
   ntfy_token:
     file: ./deploy/secrets/ntfy_token
+  watchdog_url:
+    file: ./deploy/secrets/watchdog_url
