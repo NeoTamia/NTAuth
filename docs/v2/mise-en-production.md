@@ -194,7 +194,56 @@ En attente :
 15. **`@neotamia/elysia-auth` pour NTScout sans npm** (npm demande une première publication manuelle, voir 4) : tarball de la release attaché au tag GitHub,
     dépendance Git épinglée sur le tag, ou réactivation de GitHub Packages seul.
 
-## 6. Fait sans attendre
+## 6. Tickets v1 du milestone H (NTAUTH-40)
+
+Rapprochés du travail v2 le 2026-12-26. Leur critère commun « preuves reproductibles depuis
+staging » est porté par la checklist (section 4) : chaque exercice local a son script, à rejouer sur
+le staging puis la production.
+
+| Ticket     | Sujet                                      | État    | Ce qui reste                                                                 |
+| ---------- | ------------------------------------------ | ------- | ---------------------------------------------------------------------------- |
+| NTAUTH-106 | Compose de production                      | Done    | rejeu de `smoke-production.sh` sur le staging (4.4)                          |
+| NTAUTH-108 | threat model et revue sécurité             | Done    | réserves TM-12 et TM-15 (partielles), revue à chaque déclencheur             |
+| NTAUTH-112 | sauvegarde et restauration                 | Done    | timer et copie hors VPS sur l'hôte, exercice en staging (4.5)                |
+| NTAUTH-111 | logs, métriques, alertes                   | ouvert  | tableaux de bord (Grafana, avec NTAUTH-123), alerte simulée sur le VPS (4.6) |
+| NTAUTH-115 | charge et récupération                     | ouvert  | mesure sur le VPS (NTAUTH-125), pannes rejouées en staging (4.7)             |
+| NTAUTH-110 | déploiement VPS, migrations contrôlées     | à faire | voir 6.1                                                                     |
+| NTAUTH-113 | migrations de production et retour arrière | à faire | voir 6.1                                                                     |
+| NTAUTH-114 | checklist de mise en production            | à faire | la section 4 ; fermé au go                                                   |
+
+### 6.1 Déploiement et migrations (NTAUTH-110, 113)
+
+La v1 avait `deploy/scripts/deploy.sh`, `preflight.sh`, un conteneur `migrate` et
+`docs/operations/migrations.md` ; la v2 ne les a pas repris. En v2, l'API applique les migrations
+au démarrage sous verrou consultatif, et chaque migration a son `down.sql` testé (SEC-10). Reste à
+écrire, sans dépendre du VPS :
+
+- `deploy/scripts/preflight.sh` : digests présents et signés (cosign), fichiers de secrets en `0600`
+  dans un dossier `0700`, variables interdites absentes, espace disque, Compose valide ;
+- `deploy/scripts/deploy.sh` : préflight, copie datée de `production.env` (retour arrière par
+  digests), sauvegarde avant toute migration, `up --wait`, vérification post-déploiement (issuer,
+  JWKS, routage SEC-33, `/ready` en interne), message de retour arrière en cas d'échec ;
+- `docs/operations/migrations.md` : règles expand/contract, fiche par migration (durée, verrous,
+  sauvegarde obligatoire ou non, compatibilité N-1, `down.sql` sûr ou non) pour les six migrations
+  actuelles, et procédure de retour arrière par version ;
+- un exercice local qui déploie la version N-1 puis N, puis revient à N-1 par les digests, avec sa
+  preuve dans `docs/operations/evidence/`.
+
+## 7. Post-V1 (NTAUTH-37, 116 à 124)
+
+Restent ouverts et hors du go/no-go. Effet de la v2 :
+
+| Ticket               | Sujet                             | Effet de la v2                                                                                                                                                                                             |
+| -------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NTAUTH-120           | codes de récupération MFA         | **plus urgent** : le MFA est obligatoire pour les platform admins, et un admin seul sans son appareil ne revient que par `cli/reset-mfa.js` sur le serveur                                                 |
+| NTAUTH-123           | Grafana (client OIDC)             | **plus urgent et plus simple** : Prometheus tourne en production (NTAUTH-142) et les tableaux de bord manquent à NTAUTH-111                                                                                |
+| NTAUTH-121           | NTMetrics, NTPortal, NTNewsletter | **plus simple** : `@neotamia/elysia-auth`, catalogue IAM par service et seed du client sur le modèle NTScout ; dépend de la distribution du package sans npm (5.15)                                        |
+| NTAUTH-116, 117, 118 | GitHub, Google, Microsoft         | **plus simples** : fournisseurs sociaux intégrés à Better Auth ; restent à décider la liaison de compte et la vérification d'email                                                                         |
+| NTAUTH-119           | passkeys WebAuthn                 | **plus simple** : plugin passkey de Better Auth ; une table et une dépendance à ajouter                                                                                                                    |
+| NTAUTH-124           | introspection RFC 7662            | **plus simple** : fournie par `@better-auth/oauth-provider`, fermée volontairement en V1 (404, absente de la découverte) ; moins urgente, `effective-policies` porte déjà les révocations                  |
+| NTAUTH-122           | client credentials                | **plus simple côté protocole** (géré par le plugin, bloqué par une contrainte de `oauth_client`), mais demande un contrat de claims sans utilisateur ni organisation, que `elysia-auth` refuse aujourd'hui |
+
+## 8. Fait sans attendre
 
 - Ce plan, le ticket NTAUTH-142.
 - Mesure de charge locale à travers la stack de production (Caddy, images, `NODE_ENV=production`)

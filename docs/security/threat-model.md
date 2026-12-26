@@ -41,6 +41,10 @@ Impact (1 à 4) × vraisemblance (1 à 4) : `Critical` 12 à 16, `Major` 8 à 11
 Un finding Critical ou Major bloque la production tant qu'il n'est pas `Mitigated` ou accepté par le
 propriétaire (une tâche planifiée ne vaut pas acceptation).
 
+Propriétaire des risques : le propriétaire du projet NTAuth porte tous les risques du registre et
+accepte les risques résiduels ci-dessous (décisions des 2026-12-25 et 2026-12-26, consignées dans
+`docs/v2/integration.md` et `docs/v2/mise-en-production.md`).
+
 ## Registre
 
 | ID    | STRIDE                 | Menace                                                                                    |       Score | Mitigation et preuves (tests verts)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | État      |
