@@ -1,4 +1,5 @@
 # Production images. Build from the repository root: docker build -f docker/Dockerfile --target api .
+# Targets: api, worker, web (Docker secrets files, the default), api-infisical, worker-infisical.
 FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS workspace
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
@@ -49,6 +50,29 @@ FROM runtime AS worker
 COPY --from=worker-build --chown=bun:bun /app/apps/worker/dist ./dist
 USER bun
 EXPOSE 8081
+CMD ["bun", "dist/index.js"]
+
+# Infisical variants for Coolify (NTAUTH-146, deploy/README.md#coolify): the same image plus the
+# Infisical CLI and docker/infisical-entrypoint.sh, which loads the secrets at startup (Universal
+# Auth) instead of the *_FILE Docker secrets. The CLI is the release archive, pinned by version and
+# verified by the SHA-256 of the release's cli_<version>_checksums.txt; root-owned, run by `bun`.
+# The web image has no secret: it has no variant.
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS infisical-cli
+ADD --checksum=sha256:552379d791af8b1ee1857caeaaddca2ec562ca0b1e20590608b7fdbbf9cca269 \
+    https://github.com/Infisical/cli/releases/download/v0.46.4/cli_0.46.4_linux_amd64.tar.gz /tmp/infisical.tar.gz
+RUN tar --no-same-owner -xzf /tmp/infisical.tar.gz -C /usr/local/bin infisical \
+    && /usr/local/bin/infisical --version | grep -qx 'infisical version 0.46.4'
+
+FROM api AS api-infisical
+COPY --from=infisical-cli /usr/local/bin/infisical /usr/local/bin/infisical
+COPY --chmod=0755 docker/infisical-entrypoint.sh /usr/local/bin/infisical-entrypoint
+ENTRYPOINT ["infisical-entrypoint"]
+CMD ["bun", "dist/index.js"]
+
+FROM worker AS worker-infisical
+COPY --from=infisical-cli /usr/local/bin/infisical /usr/local/bin/infisical
+COPY --chmod=0755 docker/infisical-entrypoint.sh /usr/local/bin/infisical-entrypoint
+ENTRYPOINT ["infisical-entrypoint"]
 CMD ["bun", "dist/index.js"]
 
 FROM workspace AS web-build
