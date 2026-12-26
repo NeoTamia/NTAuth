@@ -54,6 +54,19 @@ export interface EnqueueEmailInput<T extends EmailTemplate> {
   maxAttempts?: number;
 }
 
+/**
+ * `alice@example.com` -> `a•••@example.com`: enough to recognise a recipient, not to read it. The
+ * only form of the address stored in clear (`jobs.recipient_hint`, NTAUTH-144); the database refuses
+ * any other shape (`jobs_recipient_hint_check`).
+ */
+export function maskEmail(address: string): string {
+  const at = address.lastIndexOf("@");
+  if (at <= 0 || at === address.length - 1) return "•••";
+  // First code point, not first UTF-16 unit: a lone surrogate would not survive the database.
+  const initial = Array.from(address.slice(0, at))[0] ?? "";
+  return `${initial === "@" ? "" : initial}•••${address.slice(at)}`;
+}
+
 /** Writes an email job in the caller's transaction. Returns the job ID (existing one on duplicate). */
 export async function enqueueEmail<T extends EmailTemplate>(
   executor: Executor,
@@ -69,6 +82,7 @@ export async function enqueueEmail<T extends EmailTemplate>(
       deduplicationKey: input.deduplicationKey ?? null,
       payload,
       encryptedPayload: keyring.encrypt("outbox", JSON.stringify(secret)),
+      recipientHint: maskEmail(input.to),
       maxAttempts: input.maxAttempts ?? 5,
     })
     .onConflictDoUpdate({ target: jobs.deduplicationKey, set: { deduplicationKey: input.deduplicationKey ?? null } })

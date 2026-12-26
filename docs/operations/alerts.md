@@ -103,7 +103,9 @@ trafic est légitime.
 
 `NTAuthEmailFailed`, `NTAuthEmailRetrying`. Le code d'erreur stable est dans
 `jobs.last_error_code` (jamais le message SMTP). Un job `failed` a perdu son payload chiffré
-(SEC-11) : il faut recréer l'invitation ou refaire la demande de reset.
+(SEC-11) : il faut recréer l'invitation ou refaire la demande de reset. La page `/admin` liste les
+derniers échecs avec le destinataire masqué (`a•••@example.com`, `jobs.recipient_hint`, NTAUTH-144)
+pour retrouver la personne concernée.
 
 ## Sauvegardes
 

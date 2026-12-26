@@ -8,13 +8,13 @@ import { routeAccess } from "../../http/guards";
 import type { RouteDependencies } from "../dependencies";
 
 export function emailJobRoutes(deps: RouteDependencies) {
-  const { db, guards, keyring } = deps;
+  const { db, guards } = deps;
   return new Elysia({ name: "ntauth.routes.users.email-jobs" }).get(
     "/email-jobs",
     { query: EmailJobQuerySchema, response: { 200: EmailJobPageSchema }, detail: routeAccess("PA") },
     async ({ request, query }) => {
       await guards.requirePlatformAdmin(request);
-      return listEmailJobFailures(db, keyring, query);
+      return listEmailJobFailures(db, query);
     }
   );
 }

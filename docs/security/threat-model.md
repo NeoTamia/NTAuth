@@ -104,6 +104,15 @@ Redis est indisponible pendant la révocation, ces tokens vivent jusqu'à leur e
 au plus), comme pour le rejeu de code. Un client `skip_consent` n'a pas de consentement en base et
 n'est donc ni listé ni révocable par l'utilisateur (aucun aujourd'hui).
 
+Exception à SEC-11, décidée par le propriétaire (NTAUTH-144, TM-06) : un job email garde en clair un
+indice du destinataire, `jobs.recipient_hint` (initiale de la partie locale et domaine,
+`a•••@example.com`), après l'effacement de son payload chiffré, pour que les platform admins
+diagnostiquent un envoi en échec. L'adresse complète n'est jamais stockée en clair : la contrainte
+`jobs_recipient_hint_check` refuse toute autre forme. L'indice n'est lu que par
+`GET /api/v1/email-jobs` (platform admin élevé) et disparaît avec le job à la purge de rétention
+(`JOB_RETENTION_DAYS`, 30 jours). Un dump en contient donc pour les jobs des 30 derniers jours.
+Traitement décrit dans [`docs/operations/traitements.md`](../operations/traitements.md).
+
 ## Déclencheurs de nouvelle revue
 
 Changement de version de Better Auth, d'algorithme ou de durée de token ; nouveau rôle privilégié ou
