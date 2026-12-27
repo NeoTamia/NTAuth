@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@better-auth/oauth-provider": "1.6.26",
-    "@elysiajs/cors": "1.4.2",
+    "@elysiajs/cors": "1.4.3",
     "@neotamia/config": "workspace:*",
     "@neotamia/db": "workspace:*",
     "@neotamia/elysia-auth": "workspace:*",
