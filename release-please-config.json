@@ -3,39 +3,79 @@
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": false,
   "changelog-sections": [
-    { "type": "feat", "section": "✨ Features" },
-    { "type": "fix", "section": "🐛 Bug Fixes" },
-    { "type": "perf", "section": "⚡ Performance Improvements" },
-    { "type": "revert", "section": "⏪️ Reverts" },
-    { "type": "docs", "section": "📚 Documentation" },
-    { "type": "refactor", "section": "♻️ Code Refactoring" },
-    { "type": "style", "section": "♻️ Code Refactoring" },
-    { "type": "test", "section": "🧪 Tests" },
-    { "type": "build", "section": "🔧 Build System" },
-    { "type": "deps", "section": "🔗 Dependencies" },
-    { "type": "ci", "section": "👷 Continuous Integration" },
-    { "type": "chore", "section": "🔧 Other", "hidden": true }
+    {
+      "type": "feat",
+      "section": "✨ Features"
+    },
+    {
+      "type": "fix",
+      "section": "🐛 Bug Fixes"
+    },
+    {
+      "type": "perf",
+      "section": "⚡ Performance Improvements"
+    },
+    {
+      "type": "revert",
+      "section": "⏪ Reverts"
+    },
+    {
+      "type": "docs",
+      "section": "📚 Documentation"
+    },
+    {
+      "type": "refactor",
+      "section": "♻️ Code Refactoring"
+    },
+    {
+      "type": "test",
+      "section": "🧪 Tests"
+    },
+    {
+      "type": "build",
+      "section": "🔧 Build System"
+    },
+    {
+      "type": "ci",
+      "section": "👷 Continuous Integration"
+    },
+    {
+      "type": "chore",
+      "section": "Other",
+      "hidden": true
+    }
   ],
+  "group-pull-request-title-pattern": "chore(release): 🚀 Release ${branch}",
+  "include-component-in-tag": true,
   "include-v-in-tag": true,
   "initial-version": "0.1.0",
+  "separate-pull-requests": false,
   "packages": {
-    "packages/elysia-auth": {
-      "component": "elysia-auth",
-      "include-component-in-tag": true,
+    "apps/api": {
+      "component": "api",
       "release-type": "node"
     },
-    "packages/nuxt-auth": {
-      "component": "nuxt-auth",
-      "include-component-in-tag": true,
+    "apps/web": {
+      "component": "web",
+      "release-type": "node"
+    },
+    "apps/worker": {
+      "component": "worker",
+      "release-type": "node"
+    },
+    "packages/elysia-auth": {
+      "component": "elysia-auth",
       "release-type": "node"
     },
     "packages/permissions": {
       "component": "permissions",
-      "include-component-in-tag": true,
       "release-type": "node"
     }
   },
-  "plugins": [{ "type": "node-workspace" }, "sentence-case"],
-  "separate-pull-requests": false,
-  "skip-github-release": false
+  "plugins": [
+    "sentence-case",
+    {
+      "type": "node-workspace"
+    }
+  ]
 }

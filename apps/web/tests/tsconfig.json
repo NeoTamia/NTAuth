@@ -1,4 +1,6 @@
 {
   "extends": "../.nuxt/tsconfig.json",
-  "include": ["**/*.ts"]
+  "compilerOptions": { "types": ["bun"] },
+  "contentMappers": [{ "package": "@vue/content-mapper", "extensions": [".vue"], "include": ["../app/**/*"] }],
+  "include": ["./**/*.ts", "../.nuxt/nuxt.d.ts"]
 }

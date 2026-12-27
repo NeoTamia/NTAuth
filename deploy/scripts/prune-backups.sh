@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Deletes backups older than BACKUP_RETENTION_DAYS (default 30, minimum 7) from BACKUP_DIR.
 set -euo pipefail
 
 backup_dir=${BACKUP_DIR:-./backups}

@@ -1,136 +1,109 @@
-import { materializeSecretFiles, parseWorkerEnvironment } from "@neotamia/config";
-import { createDatabase, purgeExpiredAuditEvents } from "@neotamia/db";
-import { createStructuredLogger, MetricsRegistry } from "@neotamia/observability";
-import nodemailer from "nodemailer";
-
+import { assertKeyringCoversDatabase, createDatabase, EMAIL_JOB_TYPE } from "@neotamia/ntauth-database";
+import { createLogger, MetricsRegistry } from "@neotamia/ntauth-observability";
+import { sql } from "drizzle-orm";
 import { createEmailHandler } from "./email";
-import { JobQueue } from "./queue";
-import { WorkerProcessor } from "./worker";
+import { loadWorkerEnv } from "./env";
+import { createSmtpMailer } from "./mailer";
+import { reencryptBatch, runPurges } from "./maintenance";
+import { createProcessor } from "./processor";
+import { createJobQueue } from "./queue";
 
-const environment = parseWorkerEnvironment(
-  await materializeSecretFiles(process.env, ["DATABASE_URL", "REDIS_URL", "SMTP_PASSWORD"]),
-);
-const logger = createStructuredLogger("worker");
+const logger = createLogger("worker");
 const metrics = new MetricsRegistry();
-const connection = createDatabase(environment.DATABASE_URL, { max: 5 });
-const queue = new JobQueue(connection, environment.JOB_LOCK_TIMEOUT_MS);
-const emailTransport = nodemailer.createTransport({
-  auth:
-    environment.SMTP_USER && environment.SMTP_PASSWORD
-      ? { pass: environment.SMTP_PASSWORD, user: environment.SMTP_USER }
-      : undefined,
-  host: environment.SMTP_HOST,
-  port: environment.SMTP_PORT,
-  secure: environment.SMTP_SECURE,
+
+let env;
+try {
+  env = await loadWorkerEnv();
+} catch (error) {
+  // Configuration messages name the variable, never its value.
+  logger.error("startup.failed", { reason: error instanceof Error ? error.message : "invalid configuration" });
+  process.exit(1);
+}
+
+const connection = createDatabase(env.databaseUrl, { max: 4 });
+try {
+  await assertKeyringCoversDatabase(connection.db, env.keyring.versions);
+} catch (error) {
+  logger.error("startup.failed", { reason: error instanceof Error ? error.message : "keyring check failed" });
+  await connection.client.end({ timeout: 5 });
+  process.exit(1);
+}
+
+const processor = createProcessor({
+  queue: createJobQueue(connection.db, env.lockTimeoutMs),
+  handlers: {
+    [EMAIL_JOB_TYPE]: createEmailHandler({
+      keyring: env.keyring,
+      mailer: createSmtpMailer(env.smtp),
+      messageIdDomain: "ntauth.neotamia.re",
+    }),
+  },
+  workerId: `worker-${crypto.randomUUID()}`,
+  pollIntervalMs: env.pollIntervalMs,
+  logger,
+  metrics,
 });
-const worker = new WorkerProcessor(
-  queue,
-  {
-    email: createEmailHandler(emailTransport, environment.SMTP_FROM),
-    test: async (job) => {
-      const failUntilAttempt = Number(job.payload.failUntilAttempt ?? 0);
-      if (job.attempts <= failUntilAttempt) throw new Error("planned_test_failure");
-      logger.log("info", "test_job_completed", { job_id: job.id });
-    },
-  },
-  `worker-${crypto.randomUUID()}`,
-  environment.EMAIL_OUTBOX_POLL_INTERVAL_MS,
-  {
-    completed(job, durationSeconds) {
-      metrics.increment("ntauth_worker_jobs_total", "Processed worker jobs", {
-        outcome: "completed",
-        type: job.type,
-      });
-      metrics.observe(
-        "ntauth_worker_job_duration_seconds",
-        "Worker job processing latency in seconds",
-        durationSeconds,
-        { type: job.type },
-      );
-      logger.log("info", "job_completed", {
-        attempts: job.attempts,
-        job_id: job.id,
-        type: job.type,
-      });
-    },
-    retried(job, durationSeconds, terminal) {
-      metrics.increment("ntauth_worker_jobs_total", "Processed worker jobs", {
-        outcome: terminal ? "failed" : "retry",
-        type: job.type,
-      });
-      metrics.observe(
-        "ntauth_worker_job_duration_seconds",
-        "Worker job processing latency in seconds",
-        durationSeconds,
-        { type: job.type },
-      );
-      logger.log(terminal ? "error" : "warn", terminal ? "job_failed" : "job_retry_scheduled", {
-        attempts: job.attempts,
-        job_id: job.id,
-        type: job.type,
-      });
-    },
-  },
-);
-const abortController = new AbortController();
-const processing = worker.run(abortController.signal);
-const auditRetention = setInterval(
-  () => void purgeExpiredAuditEvents(connection).catch(() => undefined),
-  24 * 60 * 60 * 1_000,
-);
-auditRetention.unref();
-void purgeExpiredAuditEvents(connection).catch(() => undefined);
+
+const maintenance = async () => {
+  try {
+    const purged = await runPurges({ ...env, db: connection.db });
+    const reencrypted = await reencryptBatch({ ...env, db: connection.db });
+    // Field names avoid the logger's secret-key redaction (token, password).
+    logger.info("maintenance.completed", {
+      jobs: purged.jobs,
+      contexts: purged.authorizationContexts,
+      revocations: purged.tokenRevocations,
+      verifications: purged.verifications,
+      resets: purged.passwordResets,
+      auditEvents: purged.auditEvents,
+      reencrypted,
+    });
+  } catch {
+    logger.error("maintenance.failed");
+  }
+};
+const maintenanceTimer = setInterval(maintenance, 60 * 60 * 1000);
+maintenanceTimer.unref();
+void maintenance();
+
+const abort = new AbortController();
+const loop = processor.run(abort.signal);
 
 const server = Bun.serve({
-  hostname: environment.WORKER_HOST,
-  port: environment.WORKER_PORT,
+  hostname: env.host,
+  port: env.port,
   async fetch(request) {
     const path = new URL(request.url).pathname;
-
-    if (path === "/health") {
-      return Response.json({ state: worker.state, status: "ok" });
-    }
-
+    if (path === "/health") return Response.json({ status: "ok", state: processor.state() });
     if (path === "/ready") {
-      try {
-        await connection.ping();
-        if (worker.state !== "running") throw new Error("worker_not_running");
-        return Response.json({ database: "available", state: worker.state, status: "ready" });
-      } catch {
-        return Response.json(
-          { database: "unavailable", state: worker.state, status: "not_ready" },
-          { status: 503 },
-        );
-      }
+      const database = await connection.db
+        .execute(sql`select 1`)
+        .then(() => true)
+        .catch(() => false);
+      const ready = database && processor.state() === "running";
+      return Response.json(
+        { status: ready ? "ready" : "not_ready", database, state: processor.state() },
+        { status: ready ? 200 : 503 }
+      );
     }
-
-    if (path === "/metrics") {
-      const counts = await queue.countByStatus();
-      for (const { count, status } of counts) {
-        metrics.set("ntauth_worker_queue_jobs", "Current jobs by queue status", { status }, count);
-      }
-      return new Response(metrics.render(), {
-        headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
-      });
-    }
-
+    if (path === "/metrics")
+      return new Response(metrics.render(), { headers: { "content-type": "text/plain; version=0.0.4" } });
     return new Response("Not found", { status: 404 });
   },
 });
-
-logger.log("info", "worker_ready", { host: server.hostname, port: server.port });
+logger.info("server.started", { host: server.hostname, port: server.port });
 
 let stopping = false;
-const stop = async (signal: string) => {
+async function shutdown(): Promise<void> {
   if (stopping) return;
   stopping = true;
-  logger.log("info", "worker_stopping", { signal });
-  clearInterval(auditRetention);
-  abortController.abort();
-  await processing;
+  clearInterval(maintenanceTimer);
+  abort.abort();
+  await loop;
   await server.stop(true);
-  await connection.close();
-};
-
-process.once("SIGINT", () => void stop("SIGINT"));
-process.once("SIGTERM", () => void stop("SIGTERM"));
+  await connection.client.end({ timeout: 5 });
+  logger.info("server.stopped");
+  process.exit();
+}
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);

@@ -1,0 +1,36 @@
+# Overrides of compose.production.yaml for the local deploy and rollback drill
+# (deploy/scripts/rollback-drill.sh): unlike compose.smoke.yaml, the images keep their digest
+# references (pushed to a throwaway registry on 127.0.0.1), so deploy.sh and preflight.sh run as in
+# production. Secrets come from DRILL_SECRETS_DIR, with the production modes; the worker joins the
+# shared Mailpit network (it refuses plain SMTP in production mode, so its jobs are retried).
+services:
+  worker:
+    networks:
+      - data
+      - mailpit
+
+networks:
+  mailpit:
+    external: true
+
+secrets:
+  database_url:
+    file: ${DRILL_SECRETS_DIR:?}/database_url
+  redis_url:
+    file: ${DRILL_SECRETS_DIR}/redis_url
+  postgres_password:
+    file: ${DRILL_SECRETS_DIR}/postgres_password
+  redis_password:
+    file: ${DRILL_SECRETS_DIR}/redis_password
+  better_auth_secrets:
+    file: ${DRILL_SECRETS_DIR}/better_auth_secrets
+  data_encryption_keys:
+    file: ${DRILL_SECRETS_DIR}/data_encryption_keys
+  smtp_password:
+    file: ${DRILL_SECRETS_DIR}/smtp_password
+  ntfy_url:
+    file: ${DRILL_SECRETS_DIR}/ntfy_url
+  ntfy_token:
+    file: ${DRILL_SECRETS_DIR}/ntfy_token
+  watchdog_url:
+    file: ${DRILL_SECRETS_DIR}/watchdog_url

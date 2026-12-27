@@ -1,0 +1,36 @@
+# Overrides for the load test through the production stack (`tooling/load/run.ts --target`,
+# docs/operations/evidence/2026-12-25-load-local-stack.md), on top of compose.production.yaml (and
+# compose.smoke.yaml locally). Never part of a deployment:
+# - PostgreSQL and Redis published on 127.0.0.1 only, through an extra network (`data` stays
+#   internal, and Docker publishes no port of a container that is only on an internal network), for
+#   the seed and the cache-miss scenario;
+# - the database is ntauth_loadtest: the seed empties it, and refuses a name without `test`;
+# - per-IP ceilings raised (every virtual user shares the address the API sees from Caddy, like the
+#   NTScout BFF), and the per-account sign-in limits too (the sign-in scenario signs the same account
+#   in again and again); the other per-subject limits stay on.
+services:
+  postgres:
+    environment:
+      POSTGRES_DB: ntauth_loadtest
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ntauth -d ntauth_loadtest"]
+    networks:
+      - load-access
+    ports:
+      - 127.0.0.1:${POSTGRES_HOST_PORT:?}:5432
+  redis:
+    networks:
+      - load-access
+    ports:
+      - 127.0.0.1:${REDIS_HOST_PORT:?}:6379
+  api:
+    environment:
+      RATE_LIMIT_AUTH_SIGN_IN_IP: 1000000/60
+      RATE_LIMIT_OAUTH_AUTHORIZE_IP: 1000000/60
+      RATE_LIMIT_OAUTH_TOKEN_IP: 1000000/60
+      RATE_LIMIT_OAUTH_INTERACTION_IP: 1000000/60
+      RATE_LIMIT_AUTH_SIGN_IN: 1000000/60
+      RATE_LIMIT_AUTH_SIGN_IN_LOCKOUT: 1000000/60
+
+networks:
+  load-access:

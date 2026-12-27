@@ -1,50 +1,60 @@
-import { materializeSecretFiles, parseApiEnvironment } from "@neotamia/config";
+export type { App } from "./app";
+import { assertKeyringCoversDatabase, runMigrations } from "@neotamia/ntauth-database";
+import { createLogger } from "@neotamia/ntauth-observability";
+import { assertSigningKeysDecryptable } from "./auth/better-auth";
+import { EnvError, loadApiEnv } from "./env";
+import { createRuntime, type Runtime } from "./runtime";
 
-import { createApp } from "./app";
-import { createRuntime } from "./runtime";
+const logger = createLogger("api");
+let runtime: Runtime | undefined;
 
-const environment = parseApiEnvironment(
-  await materializeSecretFiles(process.env, ["BETTER_AUTH_SECRET", "DATABASE_URL", "REDIS_URL"]),
-);
-const runtime = createRuntime(environment);
-const app = createApp({
-  auditEventRoutes: runtime.auditEventRoutes,
-  authHandler: runtime.authHandler,
-  corsOrigins: environment.CORS_ORIGINS,
-  discoveryRoutes: runtime.discoveryRoutes,
-  effectivePolicyRoutes: runtime.effectivePolicyRoutes,
-  emailVerificationRoutes: runtime.emailVerificationRoutes,
-  invitationRoutes: runtime.invitationRoutes,
-  iamAttachmentRoutes: runtime.iamAttachmentRoutes,
-  iamCatalogRoutes: runtime.iamCatalogRoutes,
-  iamPolicyRoutes: runtime.iamPolicyRoutes,
-  mfaRoutes: runtime.mfaRoutes,
-  organizationRoutes: runtime.organizationRoutes,
-  observability: runtime.observability,
-  passwordRoutes: runtime.passwordRoutes,
-  readiness: runtime.readiness,
-  requestLimiter: runtime.requestLimiter,
-  serviceGrantRoutes: runtime.serviceGrantRoutes,
-  signingKeyRoutes: runtime.signingKeyRoutes,
-  userRoutes: runtime.userRoutes,
-}).listen({
-  hostname: environment.API_HOST,
-  port: environment.API_PORT,
-});
-
-runtime.observability.event("info", "api_ready", {
-  host: app.server?.hostname,
-  port: app.server?.port,
-});
+try {
+  const env = await loadApiEnv();
+  logger.info("migrations.started");
+  await runMigrations(env.databaseUrl);
+  logger.info("migrations.completed");
+  runtime = createRuntime(env, { logger });
+  // SEC-15: refuse to serve with a keyring or a secret list that cannot read stored data.
+  await assertKeyringCoversDatabase(runtime.connection.db, env.keyring.versions);
+  await assertSigningKeysDecryptable(runtime.auth, runtime.connection.db);
+  const { app } = runtime;
+  // Elysia 2 compiles routes asynchronously and calls back only once the server is listening.
+  app.listen({ hostname: env.host, port: env.port }, () =>
+    logger.info("server.started", { host: env.host, port: env.port })
+  );
+} catch (error) {
+  // Configuration and keyring messages name the variable, never a value: safe to log.
+  logger.error("startup.failed", {
+    errorType: error instanceof Error ? error.name : "UnknownError",
+    reason:
+      error instanceof EnvError ||
+      (error instanceof Error && /DATA_ENCRYPTION_KEYS|BETTER_AUTH_SECRETS/.test(error.message))
+        ? error.message
+        : undefined,
+  });
+  await runtime?.close();
+  process.exit(1);
+}
 
 let stopping = false;
-const stop = async (signal: string) => {
+async function shutdown(): Promise<void> {
   if (stopping) return;
   stopping = true;
-  runtime.observability.event("info", "api_stopping", { signal });
-  await app.stop();
-  await runtime.close();
-};
+  const deadline = setTimeout(() => process.exit(1), 25_000);
+  deadline.unref();
+  try {
+    await runtime?.app.stop();
+    await runtime?.close();
+    logger.info("server.stopped");
+  } catch {
+    logger.error("shutdown.failed");
+    process.exitCode = 1;
+  } finally {
+    clearTimeout(deadline);
+  }
+  // `bun --watch` keeps the process alive after its event loop drains.
+  process.exit();
+}
 
-process.once("SIGINT", () => void stop("SIGINT"));
-process.once("SIGTERM", () => void stop("SIGTERM"));
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);

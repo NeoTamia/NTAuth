@@ -1,132 +1,100 @@
-import type { DatabaseConnection } from "@neotamia/db";
+// Outbox consumer side: claim with FOR UPDATE SKIP LOCKED, complete or retry with a bounded
+// backoff. A terminal job always loses its encrypted payload in the same statement (SEC-11).
+import type { Database } from "@neotamia/ntauth-database";
+import { sql } from "drizzle-orm";
 
-export type JobValue =
-  | boolean
-  | null
-  | number
-  | string
-  | readonly JobValue[]
-  | { readonly [key: string]: JobValue | undefined };
-export type JobPayload = { readonly [key: string]: JobValue | undefined };
-
-export type QueuedJob = {
-  attempts: number;
+export interface ClaimedJob {
   id: string;
+  type: string;
+  payload: Record<string, string | number | boolean | null>;
+  encryptedPayload: string | null;
+  attempts: number;
   maxAttempts: number;
-  payload: JobPayload;
-  type: string;
-};
-
-export type NewJob = {
-  deduplicationKey?: string;
-  maxAttempts?: number;
-  payload: JobPayload;
-  type: string;
-};
-
-export interface JobQueueContract {
-  claim(workerId: string): Promise<QueuedJob | undefined>;
-  complete(job: QueuedJob, workerId: string): Promise<void>;
-  retry(job: QueuedJob, workerId: string, delayMs: number): Promise<void>;
 }
 
-export class JobQueue implements JobQueueContract {
-  constructor(
-    private readonly connection: DatabaseConnection,
-    private readonly lockTimeoutMs: number,
-  ) {}
+/** 1 s, 2 s, 4 s... capped at 5 min. */
+export function retryDelayMs(attempt: number): number {
+  return Math.min(1_000 * 2 ** Math.max(0, attempt - 1), 300_000);
+}
 
-  async enqueue(job: NewJob): Promise<string> {
-    const [created] = await this.connection.client<{ id: string }[]>`
-      insert into jobs (type, deduplication_key, payload, max_attempts)
-      values (
-        ${job.type},
-        ${job.deduplicationKey ?? null},
-        ${JSON.stringify(job.payload)}::jsonb,
-        ${job.maxAttempts ?? 5}
-      )
-      on conflict (deduplication_key)
-      do update set deduplication_key = excluded.deduplication_key
-      returning id
-    `;
-
-    if (!created) throw new Error("The job could not be persisted");
-    return created.id;
-  }
-
-  async countByStatus() {
-    return this.connection.client<{ count: number; status: string }[]>`
-      select status, count(*)::integer as count
-      from jobs
-      group by status
-      order by status
-    `;
-  }
-
-  async claim(workerId: string): Promise<QueuedJob | undefined> {
-    const [job] = await this.connection.client<QueuedJob[]>`
-      with expired as (
-        update jobs
-        set status = 'failed', locked_at = null, locked_by = null, last_error = 'lock_expired'
-        where status = 'running'
-          and attempts >= max_attempts
-          and locked_at <= now() - (${this.lockTimeoutMs} * interval '1 millisecond')
-      ), candidate as (
-        select id
-        from jobs
-        where attempts < max_attempts
-          and (
+export function createJobQueue(db: Database, lockTimeoutMs: number) {
+  return {
+    async claim(workerId: string): Promise<ClaimedJob | undefined> {
+      // Jobs whose worker died mid-flight become claimable again after the lock timeout; those
+      // with no attempt left fail instead.
+      await db.execute(sql`
+        update jobs set status = 'failed', locked_at = null, locked_by = null, completed_at = now(),
+          encrypted_payload = null, last_error_code = 'LOCK_EXPIRED'
+        where status = 'running' and attempts >= max_attempts
+          and locked_at <= now() - (${lockTimeoutMs} * interval '1 millisecond')
+      `);
+      const rows = await db.execute<{
+        id: string;
+        type: string;
+        payload: ClaimedJob["payload"];
+        encrypted_payload: string | null;
+        attempts: number;
+        max_attempts: number;
+      }>(sql`
+        with candidate as (
+          select id from jobs
+          where attempts < max_attempts and (
             (status = 'available' and available_at <= now())
-            or (
-              status = 'running'
-              and locked_at <= now() - (${this.lockTimeoutMs} * interval '1 millisecond')
-            )
+            or (status = 'running' and locked_at <= now() - (${lockTimeoutMs} * interval '1 millisecond'))
           )
-        order by available_at, created_at
-        for update skip locked
-        limit 1
-      )
-      update jobs
-      set status = 'running',
-          attempts = attempts + 1,
-          locked_at = now(),
-          locked_by = ${workerId},
-          last_error = null
-      from candidate
-      where jobs.id = candidate.id
-      returning jobs.id,
-                jobs.type,
-                jobs.payload,
-                jobs.attempts,
-                jobs.max_attempts as "maxAttempts"
-    `;
+          order by available_at, created_at
+          for update skip locked
+          limit 1
+        )
+        update jobs set status = 'running', attempts = jobs.attempts + 1, locked_at = now(), locked_by = ${workerId}
+        from candidate where jobs.id = candidate.id
+        returning jobs.id, jobs.type, jobs.payload, jobs.encrypted_payload, jobs.attempts, jobs.max_attempts
+      `);
+      const row = rows[0];
+      return row
+        ? {
+            id: row.id,
+            type: row.type,
+            payload: row.payload,
+            encryptedPayload: row.encrypted_payload,
+            attempts: row.attempts,
+            maxAttempts: row.max_attempts,
+          }
+        : undefined;
+    },
 
-    return job;
-  }
+    async complete(job: ClaimedJob, workerId: string): Promise<void> {
+      await db.execute(sql`
+        update jobs set status = 'completed', completed_at = now(), encrypted_payload = null,
+          locked_at = null, locked_by = null, last_error_code = null
+        where id = ${job.id} and status = 'running' and locked_by = ${workerId}
+      `);
+    },
 
-  async complete(job: QueuedJob, workerId: string): Promise<void> {
-    await this.connection.client`
-      update jobs
-      set status = 'completed',
-          payload = case when type = 'email' then '{"delivered":true}'::jsonb else payload end,
-          completed_at = now(),
-          locked_at = null,
-          locked_by = null
-      where id = ${job.id} and status = 'running' and locked_by = ${workerId}
-    `;
-  }
+    /** Schedules a retry, or fails the job for good when no attempt is left or the error is permanent. */
+    async retry(job: ClaimedJob, workerId: string, errorCode: string, permanent = false): Promise<"retry" | "failed"> {
+      if (permanent || job.attempts >= job.maxAttempts) {
+        await db.execute(sql`
+          update jobs set status = 'failed', completed_at = now(), encrypted_payload = null,
+            locked_at = null, locked_by = null, last_error_code = ${errorCode}
+          where id = ${job.id} and status = 'running' and locked_by = ${workerId}
+        `);
+        return "failed";
+      }
+      await db.execute(sql`
+        update jobs set status = 'available', locked_at = null, locked_by = null, last_error_code = ${errorCode},
+          available_at = now() + (${retryDelayMs(job.attempts)} * interval '1 millisecond')
+        where id = ${job.id} and status = 'running' and locked_by = ${workerId}
+      `);
+      return "retry";
+    },
 
-  async retry(job: QueuedJob, workerId: string, delayMs: number): Promise<void> {
-    const terminal = job.attempts >= job.maxAttempts;
-
-    await this.connection.client`
-      update jobs
-      set status = ${terminal ? "failed" : "available"},
-          available_at = now() + (${delayMs} * interval '1 millisecond'),
-          locked_at = null,
-          locked_by = null,
-          last_error = 'handler_failed'
-      where id = ${job.id} and status = 'running' and locked_by = ${workerId}
-    `;
-  }
+    async countByStatus(): Promise<{ status: string; count: number }[]> {
+      return db.execute<{ status: string; count: number }>(
+        sql`select status, count(*)::int as count from jobs group by status order by status`
+      );
+    },
+  };
 }
+
+export type JobQueue = ReturnType<typeof createJobQueue>;

@@ -1,0 +1,116 @@
+name: Migration drill
+
+# NTAUTH-145: every pull request that adds or changes a migration, or moves drizzle-orm in the root
+# catalog, replays the deploy and rollback drill (deploy/scripts/rollback-drill.sh): N-1 is the base
+# branch, N the merge commit of the pull request. N-1 must run on schema N without any down.sql, and
+# a failing migration must leave schema N untouched. Throwaway registry on 127.0.0.1, throwaway
+# secrets, nothing pushed to GHCR. The drill's own files trigger it too, so that a broken drill
+# never waits for the next migration to show.
+on:
+  pull_request:
+    branches: [dev, main, rewrite/v2]
+    paths:
+      - packages/database/migrations/**
+      - package.json
+      - compose.production.yaml
+      - deploy/scripts/deploy.sh
+      - deploy/scripts/preflight.sh
+      - deploy/scripts/rollback-drill.sh
+      - deploy/scripts/lib/checks.sh
+      - deploy/smoke/compose.drill.yaml
+      - .github/workflows/migration-drill.yaml
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: N-1, the deployed commit (default the first parent of the branch head)
+        required: false
+        default: HEAD^1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migration-drill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drill:
+    name: Deploy, roll back and fail a migration (NTAUTH-145)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git archive builds N-1 and N from history.
+          fetch-depth: 0
+      - name: Select N-1 and N
+        id: commits
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          next=$(git rev-parse HEAD)
+          if [[ $EVENT == pull_request ]]; then
+            previous=$BASE_SHA
+            changed=$(git diff --name-only "$previous" "$next")
+            catalog() { git show "$1:package.json" | jq -r '.workspaces.catalog["drizzle-orm"] // empty'; }
+            reason=
+            grep -q '^packages/database/migrations/' <<< "$changed" && reason='a migration changed'
+            [[ $(catalog "$previous") != "$(catalog "$next")" ]] && reason='drizzle-orm changed in the catalog'
+            grep -qE '^(compose\.production\.yaml|deploy/|\.github/workflows/migration-drill\.yaml)' <<< "$changed" \
+              && reason=${reason:-'the drill or the deployment changed'}
+          else
+            previous=$(git rev-parse "${PREVIOUS:-HEAD^1}^{commit}")
+            reason='manual run'
+          fi
+          if [[ -n $reason ]] && ! git cat-file -e "$previous:deploy/scripts/rollback-drill.sh" 2>/dev/null; then
+            # N-1 predates the v2 deployment (NTAuth v1 on dev before the rewrite, decision D6): it
+            # cannot be deployed by this drill and is never rolled back to.
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+            printf 'Migration drill skipped: N-1 %s predates the v2 deployment tooling.\n' "$previous" \
+              >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -z $reason ]]; then
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+            printf 'Migration drill skipped: no migration, drizzle-orm or deployment change.\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'run=true\nprevious=%s\nnext=%s\n' "$previous" "$next" >> "$GITHUB_OUTPUT"
+            printf 'N-1 %s, N %s: %s\n' "$previous" "$next" "$reason"
+          fi
+      # BuildKit cache of the images: the N-1 images (base branch) come whole from it on the next
+      # push of the same pull request; N reuses their dependency layers.
+      - if: steps.commits.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/drill-cache
+          key: migration-drill-${{ steps.commits.outputs.previous }}
+          restore-keys: migration-drill-
+      - name: Run the drill
+        if: steps.commits.outputs.run == 'true'
+        shell: bash
+        env:
+          PREVIOUS: ${{ steps.commits.outputs.previous }}
+          NEXT: ${{ steps.commits.outputs.next }}
+          DRILL_BUILDER: ntauth-migration-drill
+          DRILL_CACHE_DIR: ${{ runner.temp }}/drill-cache
+        run: |
+          # The worker joins the shared Mailpit network of a workstation; here it only has to exist.
+          docker network inspect mailpit >/dev/null 2>&1 || docker network create mailpit
+          # preflight.sh reads the secrets and wants those of api and worker to belong to uid 1000
+          # (user bun of the images, the deployment account of the VPS), and the runner is not uid
+          # 1000: the drill runs as root, which hands them to uid 1000. Its BuildKit builder too.
+          keep=PATH,TMPDIR,GITHUB_STEP_SUMMARY,DRILL_BUILDER,DRILL_CACHE_DIR
+          keep+=,DRILL_PROJECT,DRILL_HTTPS_PORT,DRILL_HTTP_PORT,DRILL_REGISTRY_PORT
+          as_root() {
+            sudo --preserve-env="$keep" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
+              GIT_CONFIG_VALUE_0="$PWD" "$@"
+          }
+          as_root docker buildx create --name "$DRILL_BUILDER" --driver docker-container >/dev/null
+          trap 'as_root docker buildx rm "$DRILL_BUILDER" >/dev/null 2>&1 || true' EXIT
+          as_root deploy/scripts/rollback-drill.sh "$PREVIOUS" "$NEXT"
+          # Keep only the cache of this N-1 (actions/cache saves the directory after the job).
+          if [[ -d $DRILL_CACHE_DIR.new ]]; then
+            sudo rm -rf -- "$DRILL_CACHE_DIR"
+            sudo mv -- "$DRILL_CACHE_DIR.new" "$DRILL_CACHE_DIR"
+          fi

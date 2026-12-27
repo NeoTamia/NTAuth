@@ -1,208 +1,95 @@
-# Contribuer à NTAuth
+# Contributing
 
-## Pré-requis
+Thank you for improving this project. By participating, you agree to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
-- Bun `1.3.14` exactement ;
-- les services de développement décrits dans `.env.example` ;
-- un ticket YouTrack `NTAUTH-*` prêt à être travaillé.
+## Development setup
 
-Installez les dépendances avec le lockfile :
+Install Bun `1.5.0`, Git and Docker. With [mise](https://mise.jdx.dev/), `mise install` installs the
+Bun version pinned in `mise.toml`. Then run:
 
 ```bash
+cp .env.example .env
 bun install --frozen-lockfile
+docker compose up -d postgres
+bun run db:migrate
 ```
 
-## Déroulement d’une tâche
+Start the apps with `bun run dev`. With Nook installed, it serves them on local HTTPS URLs (see the README).
+Keep personal Nook overrides in `nook.local.toml`, which Git ignores.
 
-1. Vérifier objectif, périmètre, dépendances et critères d’acceptation dans YouTrack.
-2. Passer le ticket à `In Progress`.
-3. Implémenter la plus petite unité cohérente couvrant tout le ticket.
-4. Ajouter ou adapter les tests.
-5. Exécuter les vérifications locales.
-6. Créer un commit Conventional Commit.
-7. Documenter les preuves dans YouTrack.
-8. Passer le ticket à `Done` uniquement lorsque tous les critères sont satisfaits.
+Alternatively, open the repository in its devcontainer, which provides Bun, Git and PostgreSQL and
+installs dependencies on creation, or run the whole stack with hot reload through
+`docker compose up --build`. See [Docker deployment](deploy/README.md) for the container layout.
 
-Une tâche commencée doit être terminée ou explicitement remise dans un état non actif avant de changer de sujet.
+Dependency versions live once, pinned exactly, in the root `workspaces.catalog` of `package.json`.
+To add one, put its exact version in the catalog, reference it as `"catalog:"` in the workspace that
+uses it, then run `bun install`; `workspace:*` is reserved for internal packages. The isolated linker
+only exposes what a workspace declares, and `bun run deps:check` rejects duplicate copies.
 
-## Commandes de vérification
+## GitFlow
 
-```bash
-bun run format:check
-bun run lint
-bun run typecheck
-bun run test
-bun run build
-```
+- `main` is the latest stable release.
+- `dev` is the integration branch.
+- Start `feature/*`, `bugfix/*` and `experimental/*` branches from `dev`.
+- Start urgent `hotfix/*` branches from `main` and merge them back into both branches.
+- Open ordinary pull requests against `dev`.
+- Release Please versions each app and shipped package on its own (`api-v1.2.0`, `contracts-v0.3.0`),
+  with a `CHANGELOG.md` per component, and the NeoTamia GitFlow workflow promotes releases.
+- A commit counts for a component only through the files it changes under that component's
+  directory. Root-only changes (the catalog in `package.json`, `bun.lock`, `docker/`, workflows)
+  release nothing on their own. To ship one, push an empty commit to `dev`, for example
+  `git commit --allow-empty -m "fix(docker): ship the new base image"`: Release Please counts an
+  empty commit for every component, so each one gets a patch release.
 
-- `oxfmt` est l’unique formateur ;
-- `oxlint` est l’unique linter ;
-- ESLint et Prettier ne doivent pas être ajoutés ;
-- TypeScript reste en mode strict.
-
-Appliquez le format avec :
+## Quality commands
 
 ```bash
 bun run format
+bun run lint
+bun run typecheck
+bun run test:unit
+bun run test:integration
+bun run test:e2e
+bun run build
 ```
 
-## Dépendances
+Bun's built-in `bun fmt`, `bun lint` and `bun check` are the only formatter, linter and type
+checker. Their shared configuration lives in `bunfig.toml` and the workspace `tsconfig.json` files.
+Oxlint lints the script blocks of Vue SFCs only (`bun run lint:vue`), until `bun lint` can parse
+them. Do not add Prettier or ESLint. TypeScript remains strict; prefer `unknown` over
+`any`, validate every external boundary and keep environment access in application configuration
+layers.
 
-Toutes les dépendances externes sont épinglées à une version exacte.
+See [CODING_STANDARDS.md](CODING_STANDARDS.md) for code, runtime and dependency conventions.
 
-Autorisé :
+## Monorepo boundaries
 
-```json
-"zod": "4.4.3"
-```
-
-Interdit :
-
-```json
-"zod": "^4.4.3"
-"zod": "~4.4.3"
-"zod": "latest"
-```
-
-Ajoutez une dépendance avec :
-
-```bash
-bun add --exact <package>@<version>
-bun add --dev --exact <package>@<version>
-```
-
-`workspace:*` reste autorisé pour les packages internes : il référence le workspace courant et n’introduit pas de résolution externe flottante.
-
-Toute mise à jour de dépendance doit inclure le lockfile et passer l’ensemble des validations.
-
-## TypeScript
-
-- préférer `unknown` à `any` ;
-- exporter des contrats explicites aux frontières de packages ;
-- éviter d’exposer les types internes Better Auth dans l’API métier ;
-- valider les entrées réseau et les données persistées ;
-- traiter les valeurs optionnelles explicitement ;
-- utiliser des unions discriminées pour les états métier ;
-- garder les fonctions d’autorisation déterministes et sans effet de bord.
-
-## Nommage
-
-- fichiers TypeScript : `kebab-case.ts` ;
-- composants Vue : `PascalCase.vue` ;
-- variables et fonctions : `camelCase` ;
-- types, interfaces et classes : `PascalCase` ;
-- constantes globales : `UPPER_SNAKE_CASE` uniquement lorsqu’elles sont réellement constantes ;
-- tables et colonnes PostgreSQL : `snake_case` ;
-- routes HTTP et tags : `kebab-case` ;
-- packages : scope `@neotamia/` et nom en `kebab-case`.
-
-## Frontières du monorepo
-
-- une application peut dépendre d’un package ;
-- un package ne dépend jamais d’une application ;
-- `packages/db` ne contient pas de logique HTTP ;
-- `packages/permissions` reste indépendant d’Elysia et de Nuxt ;
-- les packages publiés n’importent aucun chemin privé d’un autre package ;
-- les modules métier ne lisent pas directement `process.env` en dehors de la couche de configuration.
-
-## Conventional Commits
-
-Format :
-
-```text
-type(scope): sujet impératif court
-
-Corps expliquant le pourquoi et les conséquences si nécessaire.
-```
-
-Types autorisés :
-
-- `feat` : fonctionnalité observable ;
-- `fix` : correction de bug ;
-- `docs` : documentation uniquement ;
-- `test` : tests uniquement ;
-- `refactor` : changement interne sans comportement ajouté ;
-- `perf` : amélioration de performance ;
-- `build` : build ou dépendances ;
-- `ci` : automatisation CI/CD ;
-- `chore` : maintenance ;
-- `revert` : annulation d’un commit.
-
-Scopes recommandés : `api`, `web`, `worker`, `auth`, `oauth`, `iam`, `db`, `permissions`, `config`, `release`, `infra`.
-
-Un changement incompatible utilise `!` et un footer :
-
-```text
-feat(api)!: version effective policies response
-
-BREAKING CHANGE: clients must read the new statements envelope.
-```
-
-Le body peut contenir plusieurs paragraphes. Un commit doit rester cohérent et réversible.
-
-## Branches et publication
-
-- `main` représente la branche intégrable ;
-- les branches de travail utilisent `type/description-courte` ;
-- aucun force-push sur `main` après le démarrage normal du projet ;
-- aucun push n’est effectué par un agent sans autorisation explicite ;
-- les commits locaux peuvent être créés au fil des tickets terminés.
+- Applications may depend on packages; packages never depend on applications, except `api-client`,
+  which imports only the API's generated type declarations.
+- Shared contracts stay independent from Elysia, Nuxt and persistence.
+- Database packages contain no HTTP logic.
+- Frontend packages never import database code.
+- Public package exports must not expose private file paths.
 
 ## Tests
 
-- test unitaire pour toute règle métier ;
-- test d’intégration pour les frontières base, cache, SMTP et OAuth ;
-- test E2E pour les parcours critiques ;
-- test de non-régression pour tout bug ;
-- tests négatifs obligatoires pour authentification et autorisation ;
-- fixtures sans token, email réel ou secret.
+- Unit tests cover isolated behavior and use `*.test.ts`.
+- Integration tests cover PostgreSQL and HTTP boundaries and use `*.integration.test.ts`.
+- E2E tests cover critical browser journeys and use `*.e2e.ts`.
+- Tests are examples; extend them when requested by the derived project.
+- Fixtures must not contain real credentials, addresses or tokens.
 
-Chaque application, package ou exemple range ses tests hors du code de production :
+## Conventional Commits
 
-```text
-workspace/
-├── src/                 # code de production, sans fichier de test
-└── tests/
-    ├── unit/            # règles isolées, suffixe .test.ts
-    ├── integration/     # plusieurs composants ou services, suffixe .integration.test.ts
-    └── e2e/             # parcours externes complets, suffixe .e2e.test.ts
-```
+Use `type(scope): imperative subject`. Accepted types are `feat`, `fix`, `docs`, `test`, `refactor`,
+`perf`, `build`, `ci`, `chore` and `revert`. Mark incompatible changes with `!` and a
+`BREAKING CHANGE:` footer.
 
-Un sous-dossier n’est créé que lorsque sa catégorie contient au moins un test. Les tests de contrat
-de packaging appartiennent à `tests/integration`. `bun test` découvre récursivement ces trois
-catégories, et les `tsconfig.json` des workspaces incluent `tests/**/*.ts` dans le contrôle de types.
+## Pull requests
 
-Les tests importent le code du workspace avec l’alias `@/`. Il pointe vers `src/` dans les
-workspaces TypeScript et vers `app/` dans les applications Nuxt :
+Keep a pull request focused and explain why the change is needed. Link its issue, document migrations
+or compatibility impact, update relevant documentation and include the exact commands used to verify
+the result. Never include generated output, caches, `.env` files or secrets.
 
-```ts
-import { createApp } from "@/app";
-import { validTotpCode } from "@/utils/mfa";
-```
-
-Les remontées relatives vers le code de production (`../../src`, `../../../src`, etc.) sont à éviter.
-
-## Revue
-
-Une revue vérifie au minimum :
-
-- conformité au ticket ;
-- sécurité et absence de fuite de secret ;
-- migrations et rollback ;
-- compatibilité API et packages ;
-- observabilité ;
-- tests couvrant le comportement, pas seulement les lignes ;
-- impact SemVer correctement exprimé par le Conventional Commit.
-
-## Versions publiées
-
-Release Please analyse les Conventional Commits fusionnés dans `dev` et maintient un PR de release
-unique pour les packages publics réellement affectés. Utilisez `feat`, `fix` et `perf` selon
-l’impact consommateur, et ajoutez un pied de message `BREAKING CHANGE:` pour une incompatibilité.
-
-Les versions de `@neotamia/permissions`, `@neotamia/elysia-auth` et `@neotamia/nuxt-auth` restent
-indépendantes. Un package inchangé n’est pas versionné. Le plugin `node-workspace` ajoute toutefois
-un bump patch à un package consommateur lorsqu’une nouvelle version de sa dépendance interne doit
-être publiée.
-
-Le processus complet est décrit dans `docs/releases.md`.
+Security vulnerabilities must follow [SECURITY.md](SECURITY.md) instead of the public issue tracker.

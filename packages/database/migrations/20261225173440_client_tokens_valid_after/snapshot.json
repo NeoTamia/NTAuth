@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "ddbd300b-332f-4e32-ae79-bfbab015f0b8",
+  "prevIds": [
+    "cadcff91-ba51-4521-967f-8811899c2242"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "oauth_client",
+        "tokens_valid_after"
+      ],
+      "writes": [
+        "s|col|public.oauth_client.tokens_valid_after",
+        "n|col|public.oauth_client.tokens_valid_after",
+        "e|col|public.oauth_client.tokens_valid_after"
+      ],
+      "reads": [
+        "n|tbl|public.oauth_client",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "oauth_client",
+        "name": "tokens_valid_after",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

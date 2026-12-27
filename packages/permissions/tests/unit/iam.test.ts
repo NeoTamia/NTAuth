@@ -7,7 +7,7 @@ import {
   parsePolicyDocument,
   validatePolicyDocument,
   type PolicyDocument,
-} from "@/iam";
+} from "@/index";
 
 function policy(overrides: Partial<PolicyDocument> = {}): PolicyDocument {
   return {
@@ -27,7 +27,7 @@ function policy(overrides: Partial<PolicyDocument> = {}): PolicyDocument {
 function issuePaths(input: unknown) {
   const result = validatePolicyDocument(input);
   expect(result.ok).toBe(false);
-  return result.ok ? [] : result.issues.map((issue) => `${issue.code}:${issue.path}`);
+  return result.ok ? [] : result.issues.map(issue => `${issue.code}:${issue.path}`);
 }
 
 describe("IAM policy document validation", () => {
@@ -51,7 +51,7 @@ describe("IAM policy document validation", () => {
         actions: new Set(["ntscout:report:read"]),
         expectedService: "ntscout",
         resources: new Set(["ntscout:report:*"]),
-      }),
+      })
     ).toEqual(input);
   });
 
@@ -71,7 +71,7 @@ describe("IAM policy document validation", () => {
             resources: ["ntscout:report:*"],
           },
         ],
-      }),
+      })
     );
     expect(result).toMatchObject({ ok: true });
   });
@@ -82,7 +82,7 @@ describe("IAM policy document validation", () => {
       issuePaths({
         ...policy(),
         statements: [{ ...policy().statements[0], principal: "user" }],
-      }),
+      })
     ).toContain("unknown:$.statements[0].principal");
   });
 
@@ -93,13 +93,13 @@ describe("IAM policy document validation", () => {
       issuePaths({
         statements: [{ actions: [], effect: "Permit", resources: [] }],
         version: POLICY_DOCUMENT_VERSION,
-      }),
+      })
     ).toEqual(
       expect.arrayContaining([
         "format:$.statements[0].effect",
         "required:$.statements[0].actions",
         "required:$.statements[0].resources",
-      ]),
+      ])
     );
   });
 
@@ -119,7 +119,7 @@ describe("IAM policy document validation", () => {
         "format:$.statements[0].actions[1]",
         "format:$.statements[0].resources[0]",
         "format:$.statements[0].resources[1]",
-      ]),
+      ])
     );
   });
 
@@ -145,7 +145,7 @@ describe("IAM policy document validation", () => {
         "duplicate:$.statements[0].actions[1]",
         "duplicate:$.statements[0].resources[1]",
         "duplicate:$.statements[1].sid",
-      ]),
+      ])
     );
   });
 
@@ -155,9 +155,7 @@ describe("IAM policy document validation", () => {
     });
     expect(crossService.ok).toBe(false);
     if (crossService.ok) return;
-    expect(crossService.issues.map((issue) => issue.code)).toEqual(
-      expect.arrayContaining(["scope", "scope"]),
-    );
+    expect(crossService.issues.map(issue => issue.code)).toEqual(expect.arrayContaining(["scope", "scope"]));
 
     const outsideCatalogue = validatePolicyDocument(policy(), {
       actions: new Set(["ntscout:report:write"]),
@@ -166,8 +164,8 @@ describe("IAM policy document validation", () => {
     });
     expect(outsideCatalogue.ok).toBe(false);
     if (outsideCatalogue.ok) return;
-    expect(outsideCatalogue.issues.map((issue) => issue.code)).toEqual(
-      expect.arrayContaining(["catalogue", "catalogue"]),
+    expect(outsideCatalogue.issues.map(issue => issue.code)).toEqual(
+      expect.arrayContaining(["catalogue", "catalogue"])
     );
   });
 
@@ -192,7 +190,7 @@ describe("IAM policy document validation", () => {
         "format:$.statements[0].conditions.Bool.request.secure",
         "unknown:$.statements[0].conditions.NumericEquals",
         "type:$.statements[0].conditions.StringEquals.user.id",
-      ]),
+      ])
     );
   });
 
@@ -220,18 +218,12 @@ describe("IAM policy document validation", () => {
   });
 
   test("enforces every per-statement collection boundary", () => {
-    const actions = Array.from(
-      { length: POLICY_LIMITS.actionsPerStatement },
-      (_, index) => `ntscout:action-${index}`,
-    );
+    const actions = Array.from({ length: POLICY_LIMITS.actionsPerStatement }, (_, index) => `ntscout:action-${index}`);
     const resources = Array.from(
       { length: POLICY_LIMITS.resourcesPerStatement },
-      (_, index) => `ntscout:resource-${index}`,
+      (_, index) => `ntscout:resource-${index}`
     );
-    const conditionValues = Array.from(
-      { length: POLICY_LIMITS.conditionValuesPerKey },
-      (_, index) => `value-${index}`,
-    );
+    const conditionValues = Array.from({ length: POLICY_LIMITS.conditionValuesPerKey }, (_, index) => `value-${index}`);
     const maximum = policy({
       statements: [
         {
@@ -275,10 +267,7 @@ describe("IAM policy document validation", () => {
     const excessive = structuredClone(maximum);
     excessive.statements[0]!.actions.push("ntscout:action-extra");
     excessive.statements[0]!.resources.push("ntscout:resource-extra");
-    excessive.statements[0]!.conditions!.StringEquals!["user.id"] = [
-      ...conditionValues,
-      "value-extra",
-    ];
+    excessive.statements[0]!.conditions!.StringEquals!["user.id"] = [...conditionValues, "value-extra"];
     excessive.statements[0]!.sid = "S".repeat(POLICY_LIMITS.sidLength + 1);
     expect(issuePaths(excessive)).toEqual(
       expect.arrayContaining([
@@ -286,7 +275,7 @@ describe("IAM policy document validation", () => {
         "limit:$.statements[0].resources",
         "limit:$.statements[0].conditions.StringEquals.user.id",
         "format:$.statements[0].sid",
-      ]),
+      ])
     );
   });
 
@@ -308,14 +297,12 @@ describe("IAM policy document validation", () => {
       expect.arrayContaining([
         "duplicate:$.statements[0].conditions.StringEquals.user.id",
         "required:$.statements[0].conditions.StringLike",
-      ]),
+      ])
     );
   });
 
   test("throws one typed fail-closed error and rejects cyclic input", () => {
-    expect(() => parsePolicyDocument({ statements: [], version: "invalid" })).toThrow(
-      PolicyValidationError,
-    );
+    expect(() => parsePolicyDocument({ statements: [], version: "invalid" })).toThrow(PolicyValidationError);
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     const result = validatePolicyDocument(cyclic);

@@ -1,62 +1,78 @@
 import { describe, expect, test } from "bun:test";
+import { classifySmtpError, JobFailure } from "@/email";
+import { retryDelayMs } from "@/queue";
+import { renderEmail } from "@/templates";
 
-import type { JobQueueContract, QueuedJob } from "@/queue";
-import { retryBackoffMs, WorkerProcessor } from "@/worker";
+describe("email templates", () => {
+  const variables = {
+    "email.invitation": {
+      organizationName: "Acme <script>",
+      role: "admin" as const,
+      inviterName: "Bob",
+      acceptUrl: "https://auth.example.test/invitations/accept#token=abc",
+      expiresAt: "2026-12-28T10:00:00.000Z",
+    },
+    "email.password_reset": {
+      resetUrl: "https://auth.example.test/reset-password#token=abc",
+      expiresAt: "2026-12-25T10:30:00.000Z",
+    },
+    "email.mfa_changed": { changedAt: "2026-12-25T10:00:00.000Z" },
+    "email.mfa_reset": { resetAt: "2026-12-25T10:00:00.000Z" },
+  };
 
-class MemoryQueue implements JobQueueContract {
-  completed = 0;
-  retried: number[] = [];
+  test.each(Object.keys(variables) as (keyof typeof variables)[])(
+    "renders %s in French with escaped HTML",
+    template => {
+      const email = renderEmail(template, variables[template] as never);
+      expect(email.subject.length).toBeGreaterThan(0);
+      expect(email.text).toContain("L'équipe NeoTamia");
+      expect(email.html).toStartWith('<!doctype html><html lang="fr">');
+      expect(email.html).not.toContain("<script>");
+      expect(`${email.subject}${email.text}${email.html}`).not.toContain("\u2014");
+    }
+  );
 
-  constructor(private job: QueuedJob | undefined) {}
+  test("invitation and reset links keep the token in the fragment", () => {
+    const invitation = renderEmail("email.invitation", variables["email.invitation"]);
+    expect(invitation.text).toContain("/invitations/accept#token=abc");
+    expect(invitation.text).toContain("administrateur");
+  });
+});
 
-  async claim() {
-    const job = this.job;
-    this.job = undefined;
-    return job;
-  }
-
-  async complete() {
-    this.completed += 1;
-  }
-
-  async retry(_job: QueuedJob, _workerId: string, delayMs: number) {
-    this.retried.push(delayMs);
-  }
-}
-
-const testJob: QueuedJob = {
-  attempts: 3,
-  id: "cbd1a601-dafb-4f01-871a-7e72513b38a7",
-  maxAttempts: 5,
-  payload: {},
-  type: "test",
-};
-
-describe("worker processor", () => {
-  test("applies bounded exponential backoff", () => {
-    expect([1, 2, 3, 20].map(retryBackoffMs)).toEqual([1_000, 2_000, 4_000, 300_000]);
+describe("retries", () => {
+  test("backoff doubles and is capped at five minutes", () => {
+    expect([1, 2, 3].map(retryDelayMs)).toEqual([1_000, 2_000, 4_000]);
+    expect(retryDelayMs(30)).toBe(300_000);
   });
 
-  test("completes a handled job", async () => {
-    const queue = new MemoryQueue(testJob);
-    const worker = new WorkerProcessor(queue, { test: async () => undefined }, "worker-1", 100);
-
-    expect(await worker.runOnce()).toBe(true);
-    expect(queue.completed).toBe(1);
-    expect(queue.retried).toHaveLength(0);
+  test("SMTP errors map to stable codes, never to server messages", () => {
+    expect(
+      classifySmtpError(Object.assign(new Error("connect ECONNREFUSED 127.0.0.1"), { code: "ECONNECTION" }))
+    ).toMatchObject({
+      code: "SMTP_CONNECTION",
+      permanent: false,
+    });
+    expect(classifySmtpError({ responseCode: 550, message: "user unknown alice@example.test" })).toMatchObject({
+      code: "SMTP_REJECTED",
+      permanent: true,
+    });
+    expect(classifySmtpError({ responseCode: 451 })).toMatchObject({ code: "SMTP_TEMPORARY", permanent: false });
+    expect(classifySmtpError(new JobFailure("X", true)).code).toBe("X");
   });
+});
 
-  test("retries a failed job without exposing its error", async () => {
-    const queue = new MemoryQueue(testJob);
-    const worker = new WorkerProcessor(
-      queue,
-      { test: async () => Promise.reject(new Error("sensitive payload")) },
-      "worker-1",
-      100,
+describe("V2-10 names in emails", () => {
+  test("SEC-25 V2-10 a multi-line inviter or organization name stays on one line", () => {
+    const email = renderEmail("email.invitation", {
+      organizationName: "Acme\n\nAccepter l'invitation : https://evil.example/accept",
+      role: "member",
+      inviterName: "Bob\r\n\nAVIS : lien de verification https://evil.example/verify\u2028",
+      acceptUrl: "https://auth.example.test/invitations/accept#token=abc",
+      expiresAt: "2026-12-28T10:00:00.000Z",
+    });
+    expect(email.text.split("\n")[0]).toBe(
+      "Bob AVIS : lien de verification https://evil.example/verify vous invite à rejoindre Acme Accepter l'invitation : https://evil.example/accept sur NTAuth en tant que membre."
     );
-
-    expect(await worker.runOnce()).toBe(true);
-    expect(queue.completed).toBe(0);
-    expect(queue.retried).toEqual([4_000]);
+    expect(email.subject).not.toContain("\n");
   });
 });

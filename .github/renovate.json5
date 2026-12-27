@@ -11,14 +11,35 @@
   major: {
     dependencyDashboardApproval: true,
   },
-  packageRules: [
-    {
-      matchPackageNames: ["typescript"],
-      allowedVersions: "<7",
-    },
-  ],
   dependencyDashboardApproval: false,
-  dependencyDashboardLabels: ["📌 dependencies"],
+  dependencyDashboard: {
+    labels: ["📌 dependencies"],
+  },
   labels: ["📌 dependencies"],
   semanticCommits: "enabled",
+  packageRules: [
+    {
+      // bun check bundles its own TypeScript checker; keep the editor's TypeScript on the same minor.
+      matchPackageNames: ["typescript"],
+      allowedVersions: "<7.2",
+    },
+    {
+      // Drizzle also publishes commit builds (1.0.0-rc.5-ab785fc) that semver ranks above the next rc.
+      matchPackageNames: ["drizzle-orm", "drizzle-kit"],
+      allowedVersions: "!/-[0-9a-f]{7,}$/",
+    },
+    {
+      // SEC-13: NTAuth reads Better Auth internals (signed oauth_query, code payload, refresh hash)
+      // through one module whose contract tests pin the exact version. Upgrades are manual and move
+      // every Better Auth package together, after regenerating the schema (bunx auth@<version> generate).
+      matchPackageNames: [
+        "better-auth",
+        "better-call",
+        "@better-auth/**",
+        "@better-fetch/fetch",
+        "auth",
+      ],
+      enabled: false,
+    },
+  ],
 }

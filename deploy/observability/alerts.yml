@@ -1,67 +1,101 @@
+# Alert rules on the metrics NTAuth v2 actually exports (apps/api, apps/worker). Each alert names
+# its runbook section in docs/operations/alerts.md.
 groups:
   - name: ntauth
     rules:
-      - alert: NTAuthApiUnavailable
+      - alert: Watchdog
+        # NTAUTH-143: always firing. Alertmanager forwards it every 2 minutes to an external dead man's
+        # switch, which alerts when the pings stop (Prometheus, Alertmanager or the host down).
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: Always firing, proves that the alerting pipeline works (dead man's switch)
+          runbook: docs/operations/alerts.md#veille-externe
+      - alert: NTAuthApiDown
         expr: up{job="ntauth-api"} == 0
         for: 2m
-        labels:
-          severity: critical
+        labels: { severity: critical }
         annotations:
-          summary: NTAuth API is unavailable
-          runbook: docs/operations/observability.md#api-indisponible
-      - alert: NTAuthWorkerUnavailable
+          summary: The NTAuth API does not answer its metrics endpoint
+          runbook: docs/operations/alerts.md#api-indisponible
+      - alert: NTAuthWorkerDown
         expr: up{job="ntauth-worker"} == 0
         for: 5m
-        labels:
-          severity: critical
+        labels: { severity: critical }
         annotations:
-          summary: NTAuth worker is unavailable
-          runbook: docs/operations/observability.md#worker-indisponible
-      - alert: NTAuthApiErrorBudgetBurn
-        expr: sum(rate(ntauth_http_requests_total{status_class="5xx"}[5m])) / clamp_min(sum(rate(ntauth_http_requests_total[5m])), 0.001) > 0.05
+          summary: The NTAuth worker does not answer (emails and purges stopped)
+          runbook: docs/operations/alerts.md#worker-indisponible
+      - alert: NTAuthApiErrors
+        expr: >
+          sum(rate(ntauth_http_requests_total{status_class="5xx"}[5m]))
+          / clamp_min(sum(rate(ntauth_http_requests_total[5m])), 0.001) > 0.01
         for: 10m
-        labels:
-          severity: critical
+        labels: { severity: critical }
         annotations:
-          summary: More than 5 percent of API requests fail
-          runbook: docs/operations/observability.md#erreurs-api
-      - alert: NTAuthApiP95LatencyHigh
-        expr: histogram_quantile(0.95, sum by (le) (rate(ntauth_http_request_duration_seconds_bucket[10m]))) > 1
+          summary: More than 1 percent of API requests fail with a 5xx
+          runbook: docs/operations/alerts.md#erreurs-api
+      - alert: NTAuthEffectivePoliciesSlow
+        # SEC-14 and SEC-16: the NTScout hot path; the load test threshold on a cache miss is 150 ms.
+        expr: >
+          histogram_quantile(0.95, sum by (le) (rate(ntauth_http_request_duration_seconds_bucket{route="/api/v1/iam/effective-policies"}[10m]))) > 0.15
         for: 15m
-        labels:
-          severity: warning
+        labels: { severity: warning }
         annotations:
-          summary: API p95 latency exceeds one second
-          runbook: docs/operations/observability.md#latence-api
-      - alert: NTAuthRateLimitStoreUnavailable
-        expr: increase(ntauth_rate_limit_rejections_total{reason="store_unavailable"}[5m]) > 0
-        for: 1m
-        labels:
-          severity: critical
+          summary: effective-policies p95 above 150 ms
+          runbook: docs/operations/alerts.md#latence
+      - alert: NTAuthTokenSlow
+        expr: >
+          histogram_quantile(0.95, sum by (le) (rate(ntauth_http_request_duration_seconds_bucket{route="/api/auth/oauth2/token"}[10m]))) > 0.3
+        for: 15m
+        labels: { severity: warning }
         annotations:
-          summary: Authentication protection cannot reach its store
-          runbook: docs/operations/observability.md#redis-et-rate-limiting
-      - alert: NTAuthAuthenticationFailureSpike
-        expr: sum(rate(ntauth_auth_failures_total[5m])) > 5
+          summary: token endpoint p95 above 300 ms
+          runbook: docs/operations/alerts.md#latence
+      - alert: NTAuthRateLimitDegraded
+        # SEC-28: Redis unreachable, limits run on per-process memory.
+        expr: max(ntauth_rate_limit_degraded) == 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: Rate limits fell back to the in-memory store (Redis unreachable)
+          runbook: docs/operations/alerts.md#redis
+      - alert: NTAuthIamCacheDegraded
+        expr: max(ntauth_iam_cache_degraded) == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Effective policies bypass Redis and read PostgreSQL
+          runbook: docs/operations/alerts.md#redis
+      - alert: NTAuthRateLimitSpike
+        expr: sum by (rule) (rate(ntauth_rate_limit_rejections_total[5m])) > 1
         for: 10m
-        labels:
-          severity: warning
+        labels: { severity: warning }
         annotations:
-          summary: Authentication failures exceed five per second
-          runbook: docs/operations/observability.md#echecs-authentification
-      - alert: NTAuthWorkerFailedJobs
-        expr: increase(ntauth_worker_jobs_total{outcome="failed"}[10m]) > 0
+          summary: "Sustained 429s on rule {{ $labels.rule }} (brute force or a misconfigured client)"
+          runbook: docs/operations/alerts.md#limites
+      - alert: NTAuthEmailFailed
+        expr: increase(ntauth_worker_jobs_total{outcome="failed"}[15m]) > 0
         for: 1m
-        labels:
-          severity: critical
+        labels: { severity: critical }
         annotations:
-          summary: A worker job exhausted all attempts
-          runbook: docs/operations/observability.md#jobs-en-echec
-      - alert: NTAuthWorkerQueueBacklog
-        expr: sum(ntauth_worker_queue_jobs{status="available"}) > 100
+          summary: An email job exhausted its attempts (invitation or reset not delivered)
+          runbook: docs/operations/alerts.md#emails
+      - alert: NTAuthEmailRetrying
+        expr: increase(ntauth_worker_jobs_total{outcome="retry"}[15m]) > 10
         for: 15m
-        labels:
-          severity: warning
+        labels: { severity: warning }
         annotations:
-          summary: Worker queue has more than 100 available jobs
-          runbook: docs/operations/observability.md#retard-de-file
+          summary: Email jobs keep retrying (SMTP down or refusing)
+          runbook: docs/operations/alerts.md#emails
+      - alert: NTAuthBackupMissing
+        # Written by deploy/scripts/backup-postgres.sh (BACKUP_METRICS_FILE) for the node exporter
+        # textfile collector (backups.md). `absent` also fires when the metric was never written or is
+        # no longer scraped: no proof of a backup is treated like a missing backup.
+        expr: >
+          time() - max(ntauth_backup_last_success_timestamp_seconds) > 26 * 3600
+          or absent(ntauth_backup_last_success_timestamp_seconds)
+        for: 30m
+        labels: { severity: critical }
+        annotations:
+          summary: No successful database backup for more than 26 hours
+          runbook: docs/operations/alerts.md#sauvegardes

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { evaluatePolicy, matchesPolicyIdentifier } from "@/evaluator";
-import type { PolicyStatement } from "@/iam";
+import { evaluatePolicy, matchesPolicyIdentifier } from "@/index";
+import type { PolicyStatement } from "@/index";
 
 const context = {
   organization: { id: "org_123", role: "member", slug: "acme" },
@@ -21,10 +21,7 @@ const allowReports: PolicyStatement = {
   sid: "AllowReports",
 };
 
-function decide(
-  statements: PolicyStatement[],
-  overrides: Partial<{ action: string; resource: string }> = {},
-) {
+function decide(statements: PolicyStatement[], overrides: Partial<{ action: string; resource: string }> = {}) {
   return evaluatePolicy({
     action: overrides.action ?? "ntscout:report:read",
     context,
@@ -100,7 +97,7 @@ describe("IAM Allow/Deny evaluator", () => {
         context: { organization: { id: "org_123" } },
         resource: "ntscout:report:report-123",
         statements: [conditional],
-      }).reason,
+      }).reason
     ).toBe("implicit_deny");
   });
 
@@ -114,12 +111,65 @@ describe("IAM Allow/Deny evaluator", () => {
     const forward = decide(statements);
     const permutations = [
       statements.toReversed(),
-      ...statements.map((_, offset) =>
-        statements.slice(offset).concat(statements.slice(0, offset)),
-      ),
+      ...statements.map((_, offset) => statements.slice(offset).concat(statements.slice(0, offset))),
     ];
     for (const permutation of permutations) expect(decide(permutation)).toEqual(forward);
     expect(forward.matchedAllowStatements).toEqual([...forward.matchedAllowStatements].toSorted());
     expect(forward.matchedDenyStatements).toEqual([...forward.matchedDenyStatements].toSorted());
+  });
+});
+
+describe("V2-17 fail closed on undecidable conditions", () => {
+  const denyOutsideDevelopment: PolicyStatement = {
+    actions: ["ntscout:report:read"],
+    conditions: { StringNotEquals: { "service.environment": "development" } },
+    effect: "Deny",
+    resources: ["ntscout:report:*"],
+    sid: "DenyOutsideDevelopment",
+  };
+  const evaluate = (statements: PolicyStatement[], service: Record<string, string>) =>
+    evaluatePolicy({
+      action: "ntscout:report:read",
+      context: { ...context, service: { key: "ntscout", ...service } },
+      resource: "ntscout:report:report-123",
+      statements,
+    });
+
+  test("SEC-05 V2-17 a Deny whose context value is missing applies", () => {
+    expect(evaluate([allowReports, denyOutsideDevelopment], {})).toEqual({
+      allowed: false,
+      matchedAllowStatements: ["AllowReports"],
+      matchedDenyStatements: ["DenyOutsideDevelopment"],
+      reason: "explicit_deny",
+    });
+    expect(evaluate([allowReports, denyOutsideDevelopment], { environment: "production" }).reason).toBe(
+      "explicit_deny"
+    );
+    expect(evaluate([allowReports, denyOutsideDevelopment], { environment: "development" }).reason).toBe(
+      "explicit_allow"
+    );
+  });
+
+  test("SEC-05 V2-17 an Allow whose context value is missing does not apply", () => {
+    const allowInProduction: PolicyStatement = {
+      ...allowReports,
+      conditions: { StringEquals: { "service.environment": "production" } },
+    };
+    expect(evaluate([allowInProduction], {}).reason).toBe("implicit_deny");
+    expect(evaluate([allowInProduction], { environment: "production" }).reason).toBe("explicit_allow");
+  });
+
+  test("SEC-05 V2-17 a condition decided false keeps a Deny out, whatever the undecidable ones", () => {
+    const deny: PolicyStatement = {
+      ...denyOutsideDevelopment,
+      conditions: {
+        StringEquals: { "organization.slug": "beta" },
+        StringNotEquals: { "service.environment": "development" },
+      },
+    };
+    expect(evaluate([allowReports, deny], {}).reason).toBe("explicit_allow");
+    // Malformed or mistyped conditions are undecidable too.
+    const malformed: PolicyStatement = { ...denyOutsideDevelopment, conditions: { Bool: { "user.email": true } } };
+    expect(evaluate([allowReports, malformed], { environment: "development" }).reason).toBe("explicit_deny");
   });
 });

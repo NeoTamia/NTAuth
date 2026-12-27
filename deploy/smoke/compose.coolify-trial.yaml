@@ -1,0 +1,23 @@
+# Plumbing of deploy/scripts/coolify-trial.sh on top of compose.coolify.yaml (NTAUTH-146), and
+# nothing else: the throwaway Infisical stands for the Internet (api and worker join its network),
+# and the worker joins the shared Mailpit network (it refuses plain SMTP in production mode, so its
+# jobs are retried, as in the other drills).
+services:
+  api:
+    networks:
+      - data
+      - edge
+      - infisical
+  worker:
+    networks:
+      - data
+      - egress
+      - infisical
+      - mailpit
+
+networks:
+  infisical:
+    name: ${INFISICAL_NETWORK:?}
+    external: true
+  mailpit:
+    external: true

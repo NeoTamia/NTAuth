@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "e994e4ac-4cc9-418c-add6-346dce894440",
+  "prevIds": [
+    "06641d34-b272-4e2a-8943-0aaa258c21f7"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "oauth_token_revocations",
+        "session_id"
+      ],
+      "writes": [
+        "s|colprop|public.oauth_token_revocations.session_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.oauth_token_revocations",
+        "n|sch|public",
+        "n|col|public.oauth_token_revocations.session_id"
+      ],
+      "sqlHash": "6e692e49ca8bdbb2"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"oauth_token_revocations\",\"session_id\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

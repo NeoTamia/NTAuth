@@ -1,0 +1,16 @@
+# NTAuth reverse proxy at the edge (SEC-33), versioned with the application: compose.production.yaml,
+# Caddy alone on ports 80 and 443. The routes are in routes.caddy, shared with
+# deploy/coolify/Caddyfile (behind the Caddy of Coolify).
+# CADDY_TLS is either the ACME account email (production) or `internal` (Caddy's local CA, smoke
+# tests). Caddy is the edge: it trusts no incoming X-Forwarded-* header (no trusted_proxies, so
+# {client_ip} is the TCP peer).
+{
+	admin off
+}
+
+import routes.caddy
+
+{$NTAUTH_DOMAIN} {
+	tls {$CADDY_TLS}
+	import ntauth_routes
+}

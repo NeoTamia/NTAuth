@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "715e841a-16a6-4897-b8bf-05852800fb51",
+  "prevIds": [
+    "ddbd300b-332f-4e32-ae79-bfbab015f0b8"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "jobs",
+        "recipient_hint"
+      ],
+      "writes": [
+        "s|col|public.jobs.recipient_hint",
+        "n|col|public.jobs.recipient_hint",
+        "e|col|public.jobs.recipient_hint"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "jobs"
+      ],
+      "writes": [
+        "s|ck|public.jobs.jobs_recipient_hint_check",
+        "n|ck|public.jobs.jobs_recipient_hint_check",
+        "e|ck|public.jobs.jobs_recipient_hint_check",
+        "n|con|public.jobs.jobs_recipient_hint_check"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.recipient_hint"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "jobs",
+        "name": "recipient_hint",
+        "type": "varchar(320)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "jobs",
+        "name": "jobs_recipient_hint_check",
+        "value": "\"recipient_hint\" is null or \"recipient_hint\" ~ '^([^@]?•••@[^@]+|•••)$'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
