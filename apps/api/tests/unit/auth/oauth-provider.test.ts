@@ -30,8 +30,11 @@ describe("Better Auth provider decision", () => {
       scopes: ["openid", "profile", "email", "offline_access", "ntscout:access"],
       storeClientSecret: "hashed",
       storeTokens: "hashed",
-      validAudiences: [NTSCOUT_AUDIENCE],
     });
     expect(oauthProviderConfig.grantTypes).not.toContain("client_credentials");
+    expect(oauthProviderConfig.resources).toHaveLength(1);
+    expect(oauthProviderConfig.resources[0]).toMatchObject({
+      identifier: NTSCOUT_AUDIENCE,
+    });
   });
 });

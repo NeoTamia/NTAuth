@@ -141,6 +141,13 @@
       "when": 1786316400000,
       "tag": "0019_mfa_session_elevation",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798397967731,
+      "tag": "0020_sticky_legion",
+      "breakpoints": true
     }
   ]
 }

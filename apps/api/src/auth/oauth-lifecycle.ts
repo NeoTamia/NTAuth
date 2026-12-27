@@ -104,7 +104,7 @@ function hasStrictAccessClaims(payload: JWTPayload) {
     payload.azp === NTSCOUT_SERVICE &&
     typeof payload.sid === "string" &&
     typeof payload.jti === "string" &&
-    uuidPattern.test(payload.jti) &&
+    payload.jti.length > 0 &&
     typeof payload.organization_id === "string" &&
     uuidPattern.test(payload.organization_id) &&
     payload.service === NTSCOUT_SERVICE &&
