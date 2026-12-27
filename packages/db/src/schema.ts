@@ -236,58 +236,13 @@ export const jwks = pgTable("jwks", {
   expiresAt: timestamp("expires_at", { withTimezone: true }),
 });
 
-export const oauthResources = pgTable(
-  "oauth_resources",
-  {
-    id: text("id").primaryKey(),
-    identifier: text("identifier").notNull().unique(),
-    name: text("name").notNull(),
-    accessTokenTtl: integer("access_token_ttl"),
-    refreshTokenTtl: integer("refresh_token_ttl"),
-    signingAlgorithm: text("signing_algorithm"),
-    signingKeyId: text("signing_key_id"),
-    allowedScopes: text("allowed_scopes").array(),
-    customClaims: jsonb("custom_claims").$type<Record<string, unknown>>(),
-    dpopBoundAccessTokensRequired: boolean("dpop_bound_access_tokens_required")
-      .notNull()
-      .default(false),
-    disabled: boolean("disabled").notNull().default(false),
-    policyVersion: integer("policy_version").notNull().default(1),
-    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [index("oauth_resources_identifier_idx").on(table.identifier)],
-);
-
-export const oauthClientResources = pgTable(
-  "oauth_client_resources",
-  {
-    clientId: text("client_id")
-      .notNull()
-      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
-    resourceId: text("resource_id")
-      .notNull()
-      .references(() => oauthResources.identifier, { onDelete: "cascade" }),
-    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.clientId, table.resourceId] }),
-    index("oauth_client_resources_client_id_idx").on(table.clientId),
-    index("oauth_client_resources_resource_id_idx").on(table.resourceId),
-  ],
-);
-
 export const betterAuthSchema = {
   account,
   jwks,
   oauthAccessToken: oauthAccessTokens,
   oauthClient: oauthClients,
-  oauthClientResource: oauthClientResources,
   oauthConsent: oauthConsents,
   oauthRefreshToken: oauthRefreshTokens,
-  oauthResource: oauthResources,
   session,
   user,
   verification,

@@ -35,13 +35,13 @@ async function ntscoutAccessTokenClaims(
   database: DatabaseConnection,
   info: {
     referenceId?: string;
-    resources?: string[];
+    resource?: string;
     scopes: readonly string[];
     user?: { id: string } | null;
   },
 ) {
   if (
-    !info.resources?.includes(NTSCOUT_AUDIENCE) ||
+    info.resource !== NTSCOUT_AUDIENCE ||
     !info.referenceId ||
     !info.user ||
     !info.scopes.includes("ntscout:access")
@@ -81,6 +81,7 @@ async function ntscoutAccessTokenClaims(
     });
   }
   return {
+    jti: crypto.randomUUID(),
     organization_id: info.referenceId,
     policies_etag: await policiesEtag({
       organizationId: info.referenceId,
@@ -109,16 +110,11 @@ export const oauthProviderConfig = {
     refreshToken: "ntauth_refresh_",
   },
   refreshTokenExpiresIn: 30 * 24 * 60 * 60,
-  resources: [
-    {
-      identifier: NTSCOUT_AUDIENCE,
-      name: "NTScout",
-      allowedScopes: ["openid", "profile", "email", "offline_access", "ntscout:access"],
-    },
-  ],
   scopes: [...OAUTH_SCOPES],
+  silenceWarnings: { oauthAuthServerConfig: true, openidConfig: true },
   storeClientSecret: "hashed" as const,
   storeTokens: "hashed" as const,
+  validAudiences: [NTSCOUT_AUDIENCE],
 };
 
 export const createOAuthProviderPlugin = (options?: {
