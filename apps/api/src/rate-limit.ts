@@ -177,7 +177,14 @@ function rules(configuration: RateLimitConfiguration): readonly Rule[] {
   ];
 }
 
-type RequestScope = { compositeKey: string; lockout?: Rule["lockout"]; ruleId: string };
+type RequestScope = {
+  compositeKey: string;
+  lockout?: Rule["lockout"];
+  ruleId: string;
+  subjectKey: string;
+  ruleMax: number;
+  windowSeconds: number;
+};
 
 function rateLimitProblem(retryAfter: number, reason: "locked" | "rate_limited") {
   return Response.json(
@@ -292,7 +299,15 @@ export function createRequestRateLimiter(options: {
     ]);
     const prefix = `ntauth:rate-limit:${rule.id}`;
     const compositeKey = `${prefix}:lock:${subjectHash}:${ipHash}`;
-    scopes.set(request, { compositeKey, lockout: rule.lockout, ruleId: rule.id });
+    const subjectKey = `${prefix}:subject:${subjectHash}`;
+    scopes.set(request, {
+      compositeKey,
+      lockout: rule.lockout,
+      ruleId: rule.id,
+      subjectKey,
+      ruleMax: rule.max,
+      windowSeconds: rule.windowSeconds,
+    });
     try {
       const lockedFor = rule.lockout ? await options.store.lockRetryAfter(compositeKey) : 0;
       if (lockedFor > 0) {
@@ -300,16 +315,16 @@ export function createRequestRateLimiter(options: {
         return rateLimitProblem(lockedFor, "locked");
       }
 
-      const [ipDecision, subjectDecision] = await Promise.all([
-        options.store.consume(`${prefix}:ip:${ipHash}`, rule.max, rule.windowSeconds),
-        options.store.consume(`${prefix}:subject:${subjectHash}`, rule.max * 3, rule.windowSeconds),
-      ]);
-      if (!ipDecision.allowed || !subjectDecision.allowed) {
+      // Consume IP bucket FIRST. If IP is refused, return immediately without
+      // touching the subject bucket — prevents anonymous subject-bucket pinning (F-01).
+      const ipDecision = await options.store.consume(
+        `${prefix}:ip:${ipHash}`,
+        rule.max,
+        rule.windowSeconds,
+      );
+      if (!ipDecision.allowed) {
         scopes.delete(request);
-        return rateLimitProblem(
-          Math.max(ipDecision.retryAfter, subjectDecision.retryAfter),
-          "rate_limited",
-        );
+        return rateLimitProblem(ipDecision.retryAfter, "rate_limited");
       }
     } catch {
       scopes.delete(request);
@@ -319,19 +334,29 @@ export function createRequestRateLimiter(options: {
 
   async function observe(request: Request, status: number) {
     const scope = scopes.get(request);
-    if (!scope?.lockout) return;
+    if (!scope) return;
     try {
       if (status < 400) {
-        await options.store.clearFailures(scope.compositeKey);
+        if (scope.lockout) await options.store.clearFailures(scope.compositeKey);
         return;
       }
-      await options.store.recordFailure(
-        scope.compositeKey,
-        scope.compositeKey,
-        scope.lockout.threshold,
-        scope.lockout.windowSeconds,
-        scope.lockout.seconds,
+      // Only failed requests (status >= 400) consume the subject bucket.
+      // This prevents anonymous request flooding from pinning a victim's subject quota (F-01).
+      const subjectDecision = await options.store.consume(
+        scope.subjectKey,
+        scope.ruleMax * 3,
+        scope.windowSeconds,
       );
+      if (!subjectDecision.allowed) return; // Subject already limited; lockout still applies below.
+      if (scope.lockout) {
+        await options.store.recordFailure(
+          scope.compositeKey,
+          scope.compositeKey,
+          scope.lockout.threshold,
+          scope.lockout.windowSeconds,
+          scope.lockout.seconds,
+        );
+      }
     } catch {
       // The next protected request fails closed in check(); response delivery must not be changed.
     }

@@ -2,6 +2,8 @@ import type { DatabaseConnection } from "./client";
 
 const PERIOD_SECONDS = 30;
 export const MFA_ELEVATION_SECONDS = 10 * 60;
+const MFA_MAX_FAILED_ATTEMPTS = 8;
+const MFA_LOCKOUT_SECONDS = 15 * 60;
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 export class MfaEnrollmentRequiredError extends Error {
@@ -133,7 +135,8 @@ type MfaEnrollmentResult =
   | { kind: "success"; totpURI: string }
   | { kind: "not_platform_admin" }
   | { kind: "current_code_required" }
-  | { kind: "invalid_current_code" };
+  | { kind: "invalid_current_code" }
+  | { kind: "locked" };
 
 export async function beginMfaEnrollment(
   connection: DatabaseConnection,
@@ -165,16 +168,29 @@ export async function beginMfaEnrollment(
     const [existing] = await transaction<
       {
         encryptedSecret: string;
+        failedAttempts: number;
         lastUsedCounter: number | null;
+        lockedUntil: Date | string | null;
         verifiedAt: Date | null;
       }[]
     >`
       select encrypted_secret as "encryptedSecret",
+             failed_attempts as "failedAttempts",
              last_used_counter as "lastUsedCounter",
+             locked_until as "lockedUntil",
              verified_at as "verifiedAt"
       from mfa_enrollments where user_id = ${input.userId} for update
     `;
     if (existing?.verifiedAt) {
+      // Check lockout before processing (F-02)
+      const lockedUntil = existing.lockedUntil ? new Date(existing.lockedUntil) : undefined;
+      if (lockedUntil && lockedUntil > now) {
+        await transaction`
+          insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "locked" })}::jsonb)
+        `;
+        return { kind: "locked" };
+      }
       if (!input.currentCode) {
         await transaction`
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
@@ -189,12 +205,28 @@ export async function beginMfaEnrollment(
       );
       // Reject replayed codes: the counter must be strictly greater than the last used one
       if (currentCounter === undefined || (existing.lastUsedCounter ?? -1) >= currentCounter) {
+        // Count failed attempt toward lockout (F-02)
+        const newFailedAttempts = existing.failedAttempts + 1;
+        const shouldLock = newFailedAttempts >= MFA_MAX_FAILED_ATTEMPTS;
+        const lockUntil = shouldLock ? new Date(now.getTime() + MFA_LOCKOUT_SECONDS * 1_000) : null;
+        await transaction`
+          update mfa_enrollments
+          set failed_attempts = ${shouldLock ? 0 : newFailedAttempts},
+              locked_until = ${lockUntil ? lockUntil.toISOString() : null},
+              updated_at = ${now.toISOString()}
+          where user_id = ${input.userId}
+        `;
         await transaction`
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "invalid_or_replayed_current_code" })}::jsonb)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid_or_replayed_current_code", failedAttempts: newFailedAttempts })}::jsonb)
         `;
-        return { kind: "invalid_current_code" };
+        return shouldLock ? { kind: "locked" } : { kind: "invalid_current_code" };
       }
+      // Success: reset failed attempts
+      await transaction`
+        update mfa_enrollments set failed_attempts = 0, locked_until = null, updated_at = ${now.toISOString()}
+        where user_id = ${input.userId}
+      `;
       await transaction`
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'success', ${`mfa-enroll:${crypto.randomUUID()}`}, '{}'::jsonb)
@@ -277,9 +309,6 @@ export async function verifyMfaEnrollment(
   });
   if (!result) throw new InvalidMfaChallengeError();
 }
-
-const MFA_MAX_FAILED_ATTEMPTS = 8;
-const MFA_LOCKOUT_SECONDS = 15 * 60;
 
 export async function enforcePlatformAdminMfa(
   connection: DatabaseConnection,

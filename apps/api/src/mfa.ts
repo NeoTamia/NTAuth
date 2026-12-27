@@ -152,6 +152,12 @@ export function createMfaRoutes(options: {
           "invalid_mfa_challenge",
           "Current TOTP code is invalid or already used",
         );
+      if (result.kind === "locked")
+        return problem(
+          429,
+          "mfa_locked",
+          "TOTP temporarily locked due to too many failed attempts",
+        );
       return Response.json({ totpURI: result.totpURI });
     })
     .post("/verify", async ({ body, request }) => {
