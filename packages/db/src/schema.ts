@@ -629,6 +629,8 @@ export const mfaEnrollments = pgTable(
     encryptedSecret: text("encrypted_secret").notNull(),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
     lastUsedCounter: bigint("last_used_counter", { mode: "number" }),
+    failedAttempts: integer("failed_attempts").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -637,6 +639,7 @@ export const mfaEnrollments = pgTable(
       "mfa_last_used_counter_check",
       sql`${table.lastUsedCounter} is null or ${table.lastUsedCounter} >= 0`,
     ),
+    check("mfa_failed_attempts_check", sql`${table.failedAttempts} >= 0`),
   ],
 );
 

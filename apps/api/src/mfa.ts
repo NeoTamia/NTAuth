@@ -9,6 +9,7 @@ import {
   InvalidMfaChallengeError,
   mfaEnrollments,
   MfaEnrollmentRequiredError,
+  MfaLockedError,
   platformRoleAssignments,
   session,
   verifyMfaEnrollment,
@@ -46,6 +47,19 @@ export function mfaProblem(error: unknown) {
         type: "urn:ntauth:error:invalid_mfa_challenge",
       }),
       { headers: { "content-type": "application/problem+json" }, status: 403 },
+    );
+  if (error instanceof MfaLockedError)
+    return new Response(
+      JSON.stringify({
+        code: "mfa_locked",
+        status: 429,
+        title: "TOTP temporarily locked due to too many failed attempts",
+        type: "urn:ntauth:error:mfa_locked",
+      }),
+      {
+        headers: { "content-type": "application/problem+json", "retry-after": "900" },
+        status: 429,
+      },
     );
   return undefined;
 }

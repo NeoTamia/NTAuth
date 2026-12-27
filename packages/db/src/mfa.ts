@@ -18,6 +18,13 @@ export class InvalidMfaChallengeError extends Error {
   }
 }
 
+export class MfaLockedError extends Error {
+  constructor() {
+    super("TOTP challenge is temporarily locked due to too many failed attempts");
+    this.name = "MfaLockedError";
+  }
+}
+
 function base32Encode(bytes: Uint8Array) {
   let bits = 0;
   let value = 0;
@@ -271,6 +278,9 @@ export async function verifyMfaEnrollment(
   if (!result) throw new InvalidMfaChallengeError();
 }
 
+const MFA_MAX_FAILED_ATTEMPTS = 8;
+const MFA_LOCKOUT_SECONDS = 15 * 60;
+
 export async function enforcePlatformAdminMfa(
   connection: DatabaseConnection,
   input: {
@@ -288,9 +298,17 @@ export async function enforcePlatformAdminMfa(
     `;
     if (!role?.exists) return "not_required" as const;
     const [enrollment] = await transaction<
-      { encryptedSecret: string; lastUsedCounter: number | null }[]
+      {
+        encryptedSecret: string;
+        failedAttempts: number;
+        lastUsedCounter: number | null;
+        lockedUntil: Date | string | null;
+      }[]
     >`
-      select encrypted_secret as "encryptedSecret", last_used_counter as "lastUsedCounter"
+      select encrypted_secret as "encryptedSecret",
+             failed_attempts as "failedAttempts",
+             last_used_counter as "lastUsedCounter",
+             locked_until as "lockedUntil"
       from mfa_enrollments where user_id = ${input.userId} and verified_at is not null for update
     `;
     if (!enrollment) {
@@ -300,6 +318,17 @@ export async function enforcePlatformAdminMfa(
       `;
       return "enrollment_required" as const;
     }
+
+    // Check lockout
+    const lockedUntil = enrollment.lockedUntil ? new Date(enrollment.lockedUntil) : undefined;
+    if (lockedUntil && lockedUntil > now) {
+      await transaction`
+        insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
+        values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
+      `;
+      return "locked" as const;
+    }
+
     const [activeSession] = await transaction<{ mfaVerifiedUntil: Date | string | null }[]>`
       select mfa_verified_until as "mfaVerifiedUntil" from session
       where id = ${input.sessionId} and user_id = ${input.userId} and expires_at > ${now.toISOString()}
@@ -320,14 +349,25 @@ export async function enforcePlatformAdminMfa(
         )
       : undefined;
     if (counter === undefined || (enrollment.lastUsedCounter ?? -1) >= counter) {
+      const newFailedAttempts = enrollment.failedAttempts + 1;
+      const shouldLock = newFailedAttempts >= MFA_MAX_FAILED_ATTEMPTS;
+      const lockUntil = shouldLock ? new Date(now.getTime() + MFA_LOCKOUT_SECONDS * 1_000) : null;
+      await transaction`
+        update mfa_enrollments
+        set failed_attempts = ${shouldLock ? 0 : newFailedAttempts},
+            locked_until = ${lockUntil ? lockUntil.toISOString() : null},
+            updated_at = ${now.toISOString()}
+        where user_id = ${input.userId}
+      `;
       await transaction`
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-        values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, '{}'::jsonb)
+        values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid", failedAttempts: newFailedAttempts })}::jsonb)
       `;
-      return "invalid" as const;
+      return shouldLock ? ("locked" as const) : ("invalid" as const);
     }
+    // Success: reset failed attempts
     await transaction`
-      update mfa_enrollments set last_used_counter = ${counter}, updated_at = ${now.toISOString()}
+      update mfa_enrollments set last_used_counter = ${counter}, failed_attempts = 0, locked_until = null, updated_at = ${now.toISOString()}
       where user_id = ${input.userId}
     `;
     const elevatedUntil = new Date(now.getTime() + MFA_ELEVATION_SECONDS * 1_000);
@@ -343,5 +383,6 @@ export async function enforcePlatformAdminMfa(
   });
   if (outcome === "enrollment_required") throw new MfaEnrollmentRequiredError();
   if (outcome === "invalid") throw new InvalidMfaChallengeError();
+  if (outcome === "locked") throw new MfaLockedError();
   return outcome;
 }

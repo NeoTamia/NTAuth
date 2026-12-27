@@ -87,6 +87,7 @@ export {
   generateTotpSecret,
   InvalidMfaChallengeError,
   MfaEnrollmentRequiredError,
+  MfaLockedError,
   totpCounter,
   verifyMfaEnrollment,
 } from "./mfa";
