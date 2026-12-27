@@ -246,9 +246,18 @@ export async function acceptInvitation(
     )
       return null;
 
-    const [existingUser] = await transaction<{ id: string }[]>`
-      select id from "user" where email = ${invitation.email} for update
+    // Refuse invitations for suspended organizations
+    const [org] = await transaction<{ status: string }[]>`
+      select status from organizations where id = ${invitation.organizationId}
     `;
+    if (!org || org.status !== "active") return null;
+
+    const [existingUser] = await transaction<{ id: string; status: string }[]>`
+      select id, status from "user" where email = ${invitation.email} for update
+    `;
+    // Refuse invitations for non-active existing users
+    if (existingUser && existingUser.status !== "active") return null;
+
     const userId = existingUser?.id ?? crypto.randomUUID();
     if (!existingUser) {
       await transaction`

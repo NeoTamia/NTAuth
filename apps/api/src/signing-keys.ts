@@ -1,7 +1,7 @@
-import { desc, eq, notInArray } from "drizzle-orm";
+import { desc, eq, notInArray, and } from "drizzle-orm";
 import { Elysia } from "elysia";
 
-import { auditEvents, jwks, type DatabaseConnection } from "@neotamia/db";
+import { auditEvents, jwks, platformRoleAssignments, type DatabaseConnection } from "@neotamia/db";
 
 import type { createAuth } from "./auth/auth";
 import { enforceRequestMfa, mfaProblem } from "./mfa";
@@ -26,6 +26,30 @@ export function createSigningKeyRoutes(options: {
       const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
       const current = await options.auth.api.getSession({ headers: request.headers });
       if (!current) return problem(401, "authentication_required", "Authentication required");
+
+      // Explicit platform_admin check — enforceRequestMfa returns "not_required" for non-admins
+      const [adminRole] = await options.database.db
+        .select({ userId: platformRoleAssignments.userId })
+        .from(platformRoleAssignments)
+        .where(
+          and(
+            eq(platformRoleAssignments.userId, current.user.id),
+            eq(platformRoleAssignments.role, "platform_admin"),
+          ),
+        )
+        .limit(1);
+      if (!adminRole) {
+        await options.database.db.insert(auditEvents).values({
+          action: "oauth.signing-key.rotate",
+          actorUserId: current.user.id,
+          metadata: { reason: "missing_platform_admin_role" },
+          outcome: "denied",
+          requestId,
+          resourceType: "oauth_signing_key",
+        });
+        return problem(403, "forbidden", "Platform admin role required");
+      }
+
       try {
         await enforceRequestMfa(options.database, options.applicationSecret, request, {
           requestId,

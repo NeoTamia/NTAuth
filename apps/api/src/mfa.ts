@@ -10,6 +10,7 @@ import {
   mfaEnrollments,
   MfaEnrollmentAuthorizationError,
   MfaEnrollmentRequiredError,
+  MfaReplacementRequiresCurrentCodeError,
   platformRoleAssignments,
   session,
   verifyMfaEnrollment,
@@ -47,6 +48,16 @@ export function mfaProblem(error: unknown) {
         type: "urn:ntauth:error:invalid_mfa_challenge",
       }),
       { headers: { "content-type": "application/problem+json" }, status: 403 },
+    );
+  if (error instanceof MfaReplacementRequiresCurrentCodeError)
+    return new Response(
+      JSON.stringify({
+        code: "mfa_replacement_requires_current_code",
+        status: 428,
+        title: "Current TOTP code required to replace existing factor",
+        type: "urn:ntauth:error:mfa_replacement_requires_current_code",
+      }),
+      { headers: { "content-type": "application/problem+json" }, status: 428 },
     );
   return undefined;
 }
@@ -123,6 +134,7 @@ export function createMfaRoutes(options: {
         return Response.json(
           await beginMfaEnrollment(options.database, {
             applicationSecret: options.applicationSecret,
+            currentCode: request.headers.get("x-ntauth-totp") ?? undefined,
             issuer: "NTAuth",
             userId: current.user.id,
           }),
@@ -130,6 +142,8 @@ export function createMfaRoutes(options: {
       } catch (error) {
         if (error instanceof MfaEnrollmentAuthorizationError)
           return problem(403, "forbidden", "MFA enrollment not permitted");
+        const mfaErr = mfaProblem(error);
+        if (mfaErr) return mfaErr;
         throw error;
       }
     })

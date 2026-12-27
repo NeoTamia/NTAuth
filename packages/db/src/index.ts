@@ -88,6 +88,7 @@ export {
   InvalidMfaChallengeError,
   MfaEnrollmentAuthorizationError,
   MfaEnrollmentRequiredError,
+  MfaReplacementRequiresCurrentCodeError,
   totpCounter,
   verifyMfaEnrollment,
 } from "./mfa";

@@ -57,17 +57,13 @@ export async function authenticateResourceAccessToken(
   issuer = `${new URL(request.url).origin}/api/auth`,
 ): Promise<JWTPayload | Response> {
   const authorization = request.headers.get("authorization");
-  if (!authorization?.startsWith("Bearer ")) {
+  const bearerMatch = authorization?.match(/^Bearer\s+(\S+)$/i);
+  const token = bearerMatch?.[1];
+  if (!token) {
     return oauthProblem(401, "invalid_token", "access token is invalid");
   }
   try {
-    const payload = await verifyLocalJwt(
-      auth,
-      request,
-      authorization.slice("Bearer ".length),
-      NTSCOUT_AUDIENCE,
-      issuer,
-    );
+    const payload = await verifyLocalJwt(auth, request, token, NTSCOUT_AUDIENCE, issuer);
     if (!hasStrictAccessClaims(payload)) throw new Error("Invalid access-token claims");
     const [activeSession] = await database.db
       .select({ id: session.id })
@@ -121,7 +117,14 @@ export async function validateUserInfoToken(
   request: Request,
 ) {
   const authorization = request.headers.get("authorization");
-  if (!authorization?.startsWith("Bearer ")) return;
+  // Fail closed: if an Authorization header is present, it must be a well-formed Bearer credential.
+  // Case-insensitive scheme match per RFC 7235. Reject malformed presentations instead of skipping.
+  if (authorization) {
+    const match = authorization.match(/^Bearer\s+(\S+)$/i);
+    if (!match) {
+      return oauthProblem(401, "invalid_token", "access token is invalid");
+    }
+  }
   const result = await authenticateResourceAccessToken(
     auth,
     database,

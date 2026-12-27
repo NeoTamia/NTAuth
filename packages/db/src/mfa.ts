@@ -25,6 +25,13 @@ export class MfaEnrollmentAuthorizationError extends Error {
   }
 }
 
+export class MfaReplacementRequiresCurrentCodeError extends Error {
+  constructor() {
+    super("Replacing an existing TOTP factor requires the current code");
+    this.name = "MfaReplacementRequiresCurrentCodeError";
+  }
+}
+
 function base32Encode(bytes: Uint8Array) {
   let bits = 0;
   let value = 0;
@@ -131,7 +138,12 @@ async function matchingCounter(secret: string, code: string, now: Date) {
 
 export async function beginMfaEnrollment(
   connection: DatabaseConnection,
-  input: { applicationSecret: string; issuer: string; userId: string },
+  input: {
+    applicationSecret: string;
+    currentCode?: string;
+    issuer: string;
+    userId: string;
+  },
   now = new Date(),
 ) {
   const secret = generateTotpSecret();
@@ -149,6 +161,38 @@ export async function beginMfaEnrollment(
       `;
       return undefined;
     }
+
+    // If a verified enrollment exists, require the current TOTP code to replace it
+    const [existing] = await transaction<{ encryptedSecret: string; verifiedAt: Date | null }[]>`
+      select encrypted_secret as "encryptedSecret", verified_at as "verifiedAt"
+      from mfa_enrollments where user_id = ${input.userId} for update
+    `;
+    if (existing?.verifiedAt) {
+      if (!input.currentCode) {
+        await transaction`
+          insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "current_code_required" })}::jsonb)
+        `;
+        throw new MfaReplacementRequiresCurrentCodeError();
+      }
+      const currentCounter = await matchingCounter(
+        await decryptTotpSecret(existing.encryptedSecret, input.applicationSecret),
+        input.currentCode,
+        now,
+      );
+      if (currentCounter === undefined) {
+        await transaction`
+          insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "invalid_current_code" })}::jsonb)
+        `;
+        throw new InvalidMfaChallengeError();
+      }
+      await transaction`
+        insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
+        values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'success', ${`mfa-enroll:${crypto.randomUUID()}`}, '{}'::jsonb)
+      `;
+    }
+
     await transaction`
       insert into mfa_enrollments (user_id, encrypted_secret, verified_at, last_used_counter, updated_at)
       values (${input.userId}, ${encrypted}, null, null, ${now.toISOString()})

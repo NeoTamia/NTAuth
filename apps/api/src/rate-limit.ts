@@ -135,6 +135,19 @@ function rules(configuration: RateLimitConfiguration): readonly Rule[] {
       windowSeconds: configuration.recoveryWindowSeconds,
     },
     {
+      id: "password-change",
+      lockout: {
+        seconds: configuration.lockoutSeconds,
+        threshold: configuration.lockoutThreshold,
+        windowSeconds: configuration.lockoutSeconds,
+      },
+      max: configuration.loginMax,
+      method: "POST",
+      path: "/api/v1/password/change",
+      subject: "token",
+      windowSeconds: configuration.loginWindowSeconds,
+    },
+    {
       id: "invitation-validate",
       max: configuration.recoveryMax * 4,
       method: "GET",
@@ -149,6 +162,48 @@ function rules(configuration: RateLimitConfiguration): readonly Rule[] {
       path: "/api/v1/invitations/accept",
       subject: "token",
       windowSeconds: configuration.recoveryWindowSeconds,
+    },
+    {
+      id: "mfa-enroll",
+      lockout: {
+        seconds: configuration.lockoutSeconds,
+        threshold: configuration.lockoutThreshold,
+        windowSeconds: configuration.lockoutSeconds,
+      },
+      max: configuration.loginMax,
+      method: "POST",
+      path: "/api/v1/mfa/enroll",
+      subject: "token",
+      windowSeconds: configuration.loginWindowSeconds,
+    },
+    {
+      id: "mfa-verify",
+      lockout: {
+        seconds: configuration.lockoutSeconds,
+        threshold: configuration.lockoutThreshold,
+        windowSeconds: configuration.lockoutSeconds,
+      },
+      max: configuration.loginMax,
+      method: "POST",
+      path: "/api/v1/mfa/verify",
+      subject: "token",
+      windowSeconds: configuration.loginWindowSeconds,
+    },
+    {
+      id: "email-verification-request",
+      max: configuration.recoveryMax,
+      method: "POST",
+      path: "/api/v1/email-verification/request",
+      subject: "email",
+      windowSeconds: configuration.recoveryWindowSeconds,
+    },
+    {
+      id: "signing-key-rotate",
+      max: 5,
+      method: "POST",
+      path: "/api/v1/oauth/signing-keys/rotate",
+      subject: "token",
+      windowSeconds: 60,
     },
     {
       id: "oauth-authorize",
@@ -200,10 +255,29 @@ function unavailableProblem() {
 
 function clientAddress(request: Request, trustProxyHeaders: boolean) {
   if (!trustProxyHeaders) return "direct";
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  // Walk XFF chain from the RIGHT (most recent proxy append) to find the first untrusted hop.
+  // The leftmost entry is client-controlled and must not be trusted blindly.
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const hops = forwarded
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean);
+    // Take the rightmost entry (added by the closest trusted proxy)
+    const value = hops[hops.length - 1];
+    if (value && /^[0-9a-f:.]{2,45}$/i.test(value)) return value.toLowerCase();
+  }
   const real = request.headers.get("x-real-ip")?.trim();
-  const value = forwarded || real;
-  return value && /^[0-9a-f:.]{2,45}$/i.test(value) ? value.toLowerCase() : "unknown";
+  if (real && /^[0-9a-f:.]{2,45}$/i.test(real)) return real.toLowerCase();
+  return "unknown";
+}
+
+function normalizePathname(pathname: string): string {
+  // Strip trailing slash (except for root) to prevent rate-limit bypass via /path/
+  if (pathname.length > 1 && pathname.endsWith("/")) {
+    return pathname.slice(0, -1);
+  }
+  return pathname;
 }
 
 async function requestInput(request: Request) {
@@ -248,8 +322,9 @@ export function createRequestRateLimiter(options: {
 
   async function check(request: Request) {
     const url = new URL(request.url);
+    const pathname = normalizePathname(url.pathname);
     const rule = configuredRules.find(
-      (candidate) => candidate.method === request.method && candidate.path === url.pathname,
+      (candidate) => candidate.method === request.method && candidate.path === pathname,
     );
     if (!rule) return;
     const input = await requestInput(request);

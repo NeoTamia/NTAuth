@@ -21,6 +21,7 @@ const emailTransport = nodemailer.createTransport({
       : undefined,
   host: environment.SMTP_HOST,
   port: environment.SMTP_PORT,
+  requireTLS: !environment.SMTP_SECURE,
   secure: environment.SMTP_SECURE,
 });
 const worker = new WorkerProcessor(

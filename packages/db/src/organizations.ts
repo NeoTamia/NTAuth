@@ -49,15 +49,27 @@ async function canManageOrganizationSql(
       where user_id = ${actorUserId} and role = 'platform_admin'
     ) or (
       ${organizationId ?? null}::uuid is not null and exists (
-        select 1 from organization_members
-        where organization_id = ${organizationId ?? null}::uuid
-          and user_id = ${actorUserId}
-          and status = 'active'
-          and role in ('owner', 'admin')
+        select 1 from organization_members m
+        join organizations o on o.id = m.organization_id
+        where m.organization_id = ${organizationId ?? null}::uuid
+          and m.user_id = ${actorUserId}
+          and m.status = 'active'
+          and m.role in ('owner', 'admin')
+          and o.status = 'active'
       )
     ) as allowed
   `;
   return row?.allowed ?? false;
+}
+
+async function isPlatformAdminSql(transaction: OutboxTransaction, actorUserId: string) {
+  const [row] = await transaction<{ exists: boolean }[]>`
+    select exists (
+      select 1 from platform_role_assignments
+      where user_id = ${actorUserId} and role = 'platform_admin'
+    ) as exists
+  `;
+  return row?.exists ?? false;
 }
 
 export async function listManagedOrganizations(connection: DatabaseConnection, actor: Actor) {
@@ -190,10 +202,27 @@ export async function updateOrganization(
   actor: Actor,
 ) {
   const result = await connection.client.begin(async (transaction) => {
-    const [current] = await transaction<{ id: string }[]>`
-      select id from organizations where id = ${input.id} for update
+    const [current] = await transaction<{ id: string; status: OrganizationStatus }[]>`
+      select id, status from organizations where id = ${input.id} for update
     `;
     if (!current) return "not_found" as const;
+
+    // Status changes (suspend/reactivate) are platform-admin only
+    if (input.status !== current.status) {
+      if (!(await isPlatformAdminSql(transaction, actor.userId))) {
+        await transaction`
+          insert into audit_events (
+            actor_user_id, action, resource_type, resource_id, organization_id,
+            outcome, request_id, metadata
+          ) values (
+            ${actor.userId}, 'organization.update', 'organization', ${input.id}, ${input.id},
+            'denied', ${actor.requestId}, ${JSON.stringify({ reason: "status_change_requires_platform_admin" })}::jsonb
+          )
+        `;
+        return "denied" as const;
+      }
+    }
+
     if (!(await canManageOrganizationSql(transaction, actor.userId, input.id))) {
       await transaction`
         insert into audit_events (
@@ -335,12 +364,14 @@ async function canManageOrganization(
   const membership = await transaction
     .select({ userId: organizationMembers.userId })
     .from(organizationMembers)
+    .innerJoin(organizations, eq(organizationMembers.organizationId, organizations.id))
     .where(
       and(
         eq(organizationMembers.organizationId, organizationId),
         eq(organizationMembers.userId, actorUserId),
         eq(organizationMembers.status, "active"),
         inArray(organizationMembers.role, ["owner", "admin"]),
+        eq(organizations.status, "active"),
       ),
     )
     .limit(1);

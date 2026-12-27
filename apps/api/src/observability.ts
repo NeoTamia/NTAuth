@@ -3,8 +3,32 @@ import { createStructuredLogger, MetricsRegistry } from "@neotamia/observability
 const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const SAFE_REQUEST_ID = /^[a-zA-Z0-9._:-]{1,128}$/;
 
+// Known route prefixes — anything else maps to :unknown to bound metric cardinality
+const KNOWN_ROUTE_PREFIXES = [
+  "/api/auth",
+  "/api/v1/password",
+  "/api/v1/invitations",
+  "/api/v1/mfa",
+  "/api/v1/oauth",
+  "/api/v1/organizations",
+  "/api/v1/users",
+  "/api/v1/services",
+  "/api/v1/service-grants",
+  "/api/v1/iam",
+  "/api/v1/audit-events",
+  "/api/v1/email-verification",
+  "/health",
+  "/ready",
+  "/metrics",
+];
+
 function routeLabel(request: Request) {
-  return new URL(request.url).pathname
+  const pathname = new URL(request.url).pathname;
+  const matched = KNOWN_ROUTE_PREFIXES.find(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+  if (!matched) return ":unknown";
+  return pathname
     .split("/")
     .map((segment) => (UUID_SEGMENT.test(segment) || segment.length > 80 ? ":id" : segment))
     .join("/");

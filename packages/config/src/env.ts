@@ -93,7 +93,7 @@ const apiEnvironmentSchema = sharedEnvironmentSchema.extend({
     .string()
     .transform((value) => value.split(",").map((origin) => origin.trim()))
     .pipe(z.array(httpUrl).min(1)),
-  RATE_LIMIT_ENABLED: optionalBoolean.default(false),
+  RATE_LIMIT_ENABLED: optionalBoolean.default(true),
   RATE_LIMIT_LOCKOUT_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),
   RATE_LIMIT_LOCKOUT_THRESHOLD: z.coerce.number().int().min(2).max(100).default(8),
   RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().min(1).max(10_000).default(10),
