@@ -8,9 +8,7 @@ import {
   enforcePlatformAdminMfa,
   InvalidMfaChallengeError,
   mfaEnrollments,
-  MfaEnrollmentAuthorizationError,
   MfaEnrollmentRequiredError,
-  MfaReplacementRequiresCurrentCodeError,
   platformRoleAssignments,
   session,
   verifyMfaEnrollment,
@@ -48,16 +46,6 @@ export function mfaProblem(error: unknown) {
         type: "urn:ntauth:error:invalid_mfa_challenge",
       }),
       { headers: { "content-type": "application/problem+json" }, status: 403 },
-    );
-  if (error instanceof MfaReplacementRequiresCurrentCodeError)
-    return new Response(
-      JSON.stringify({
-        code: "mfa_replacement_requires_current_code",
-        status: 428,
-        title: "Current TOTP code required to replace existing factor",
-        type: "urn:ntauth:error:mfa_replacement_requires_current_code",
-      }),
-      { headers: { "content-type": "application/problem+json" }, status: 428 },
     );
   return undefined;
 }
@@ -130,22 +118,27 @@ export function createMfaRoutes(options: {
         !(await verifyPassword({ hash: credential.password, password: input.password }))
       )
         return problem(403, "invalid_current_password", "Current password is invalid");
-      try {
-        return Response.json(
-          await beginMfaEnrollment(options.database, {
-            applicationSecret: options.applicationSecret,
-            currentCode: request.headers.get("x-ntauth-totp") ?? undefined,
-            issuer: "NTAuth",
-            userId: current.user.id,
-          }),
+      const result = await beginMfaEnrollment(options.database, {
+        applicationSecret: options.applicationSecret,
+        currentCode: request.headers.get("x-ntauth-totp") ?? undefined,
+        issuer: "NTAuth",
+        userId: current.user.id,
+      });
+      if (result.kind === "not_platform_admin")
+        return problem(403, "forbidden", "MFA enrollment not permitted");
+      if (result.kind === "current_code_required")
+        return problem(
+          428,
+          "mfa_replacement_requires_current_code",
+          "Current TOTP code required to replace existing factor",
         );
-      } catch (error) {
-        if (error instanceof MfaEnrollmentAuthorizationError)
-          return problem(403, "forbidden", "MFA enrollment not permitted");
-        const mfaErr = mfaProblem(error);
-        if (mfaErr) return mfaErr;
-        throw error;
-      }
+      if (result.kind === "invalid_current_code")
+        return problem(
+          403,
+          "invalid_mfa_challenge",
+          "Current TOTP code is invalid or already used",
+        );
+      return Response.json({ totpURI: result.totpURI });
     })
     .post("/verify", async ({ body, request }) => {
       const current = await options.auth.api.getSession({ headers: request.headers });

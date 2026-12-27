@@ -8,7 +8,6 @@ import {
   enforcePlatformAdminMfa,
   generateTotpCode,
   InvalidMfaChallengeError,
-  MfaEnrollmentAuthorizationError,
   MfaEnrollmentRequiredError,
   totpCounter,
   verifyMfaEnrollment,
@@ -79,6 +78,7 @@ describeWithDatabase("administrator TOTP step-up", () => {
       { applicationSecret, issuer: "NTAuth", userId: adminId },
       now,
     );
+    if (enrollment.kind !== "success") throw new Error("Expected enrollment success");
     const secret = new URL(enrollment.totpURI).searchParams.get("secret")!;
     const [stored] = await connection.db
       .select()
@@ -94,6 +94,7 @@ describeWithDatabase("administrator TOTP step-up", () => {
       { applicationSecret, issuer: "NTAuth", userId: adminId },
       now,
     );
+    if (enrollment.kind !== "success") throw new Error("Expected enrollment success");
     const secret = new URL(enrollment.totpURI).searchParams.get("secret")!;
     const expired = await generateTotpCode(secret, totpCounter(now) - 2);
     await expect(
@@ -193,9 +194,12 @@ describeWithDatabase("administrator TOTP step-up", () => {
       ),
     ).resolves.toBe("not_required");
     await connection.db.update(user).set({ status: "suspended" }).where(eq(user.id, adminId));
-    await expect(
-      beginMfaEnrollment(connection, { applicationSecret, issuer: "NTAuth", userId: adminId }, now),
-    ).rejects.toBeInstanceOf(MfaEnrollmentAuthorizationError);
+    const suspendedResult = await beginMfaEnrollment(
+      connection,
+      { applicationSecret, issuer: "NTAuth", userId: adminId },
+      now,
+    );
+    expect(suspendedResult.kind).toBe("not_platform_admin");
     await connection.db.update(user).set({ status: "active" }).where(eq(user.id, adminId));
   });
 });

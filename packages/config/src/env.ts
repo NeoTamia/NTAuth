@@ -113,6 +113,7 @@ const workerEnvironmentSchema = sharedEnvironmentSchema.extend({
   SMTP_PASSWORD: optionalString,
   SMTP_PORT: z.coerce.number().int().min(1).max(65_535),
   SMTP_SECURE: optionalBoolean.default(false),
+  SMTP_REQUIRE_TLS: optionalBoolean.default(true),
   SMTP_USER: optionalString,
   WORKER_HOST: z.string().trim().min(1),
   WORKER_PORT: z.coerce.number().int().min(1).max(65_535),

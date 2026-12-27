@@ -18,20 +18,6 @@ export class InvalidMfaChallengeError extends Error {
   }
 }
 
-export class MfaEnrollmentAuthorizationError extends Error {
-  constructor() {
-    super("TOTP enrollment is not permitted");
-    this.name = "MfaEnrollmentAuthorizationError";
-  }
-}
-
-export class MfaReplacementRequiresCurrentCodeError extends Error {
-  constructor() {
-    super("Replacing an existing TOTP factor requires the current code");
-    this.name = "MfaReplacementRequiresCurrentCodeError";
-  }
-}
-
 function base32Encode(bytes: Uint8Array) {
   let bits = 0;
   let value = 0;
@@ -136,6 +122,12 @@ async function matchingCounter(secret: string, code: string, now: Date) {
   return index < 0 ? undefined : counters[index];
 }
 
+type MfaEnrollmentResult =
+  | { kind: "success"; totpURI: string }
+  | { kind: "not_platform_admin" }
+  | { kind: "current_code_required" }
+  | { kind: "invalid_current_code" };
+
 export async function beginMfaEnrollment(
   connection: DatabaseConnection,
   input: {
@@ -145,10 +137,10 @@ export async function beginMfaEnrollment(
     userId: string;
   },
   now = new Date(),
-) {
+): Promise<MfaEnrollmentResult> {
   const secret = generateTotpSecret();
   const encrypted = await encryptTotpSecret(secret, input.applicationSecret);
-  const result = await connection.client.begin(async (transaction) => {
+  return connection.client.begin(async (transaction): Promise<MfaEnrollmentResult> => {
     const [identity] = await transaction<{ email: string }[]>`
       select u.email from "user" u join platform_role_assignments p on p.user_id = u.id
       where u.id = ${input.userId} and u.status = 'active' and p.role = 'platform_admin'
@@ -159,12 +151,20 @@ export async function beginMfaEnrollment(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.start', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, '{}'::jsonb)
       `;
-      return undefined;
+      return { kind: "not_platform_admin" };
     }
 
     // If a verified enrollment exists, require the current TOTP code to replace it
-    const [existing] = await transaction<{ encryptedSecret: string; verifiedAt: Date | null }[]>`
-      select encrypted_secret as "encryptedSecret", verified_at as "verifiedAt"
+    const [existing] = await transaction<
+      {
+        encryptedSecret: string;
+        lastUsedCounter: number | null;
+        verifiedAt: Date | null;
+      }[]
+    >`
+      select encrypted_secret as "encryptedSecret",
+             last_used_counter as "lastUsedCounter",
+             verified_at as "verifiedAt"
       from mfa_enrollments where user_id = ${input.userId} for update
     `;
     if (existing?.verifiedAt) {
@@ -173,19 +173,20 @@ export async function beginMfaEnrollment(
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
           values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "current_code_required" })}::jsonb)
         `;
-        throw new MfaReplacementRequiresCurrentCodeError();
+        return { kind: "current_code_required" };
       }
       const currentCounter = await matchingCounter(
         await decryptTotpSecret(existing.encryptedSecret, input.applicationSecret),
         input.currentCode,
         now,
       );
-      if (currentCounter === undefined) {
+      // Reject replayed codes: the counter must be strictly greater than the last used one
+      if (currentCounter === undefined || (existing.lastUsedCounter ?? -1) >= currentCounter) {
         await transaction`
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "invalid_current_code" })}::jsonb)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "invalid_or_replayed_current_code" })}::jsonb)
         `;
-        throw new InvalidMfaChallengeError();
+        return { kind: "invalid_current_code" };
       }
       await transaction`
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
@@ -213,10 +214,8 @@ export async function beginMfaEnrollment(
     uri.searchParams.set("algorithm", "SHA1");
     uri.searchParams.set("digits", "6");
     uri.searchParams.set("period", String(PERIOD_SECONDS));
-    return { totpURI: uri.toString() };
+    return { kind: "success", totpURI: uri.toString() };
   });
-  if (!result) throw new MfaEnrollmentAuthorizationError();
-  return result;
 }
 
 export async function verifyMfaEnrollment(

@@ -43,11 +43,13 @@ async function canManage(
       select 1 from platform_role_assignments
       where user_id = ${actorUserId} and role = 'platform_admin'
     ) or exists (
-      select 1 from organization_members
-      where organization_id = ${organizationId}
-        and user_id = ${actorUserId}
-        and status = 'active'
-        and role in ('owner', 'admin')
+      select 1 from organization_members m
+      join organizations o on o.id = m.organization_id
+      where m.organization_id = ${organizationId}
+        and m.user_id = ${actorUserId}
+        and m.status = 'active'
+        and m.role in ('owner', 'admin')
+        and o.status = 'active'
     ) as allowed
   `;
   return row?.allowed ?? false;
