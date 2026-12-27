@@ -19,7 +19,7 @@
     "@neotamia/observability": "workspace:*",
     "@neotamia/permissions": "workspace:*",
     "better-auth": "1.6.26",
-    "drizzle-orm": "0.45.2",
+    "drizzle-orm": "0.45.4",
     "elysia": "1.4.29",
     "redis": "6.2.0"
   },
