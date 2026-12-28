@@ -22,6 +22,9 @@ import { enforceRequestMfa, mfaProblem } from "./mfa";
 
 type Auth = ReturnType<typeof createAuth>;
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SERVICE_KEY_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+
 function problem(status: number, code: string, title: string) {
   return new Response(JSON.stringify({ code, status, title, type: `urn:ntauth:error:${code}` }), {
     headers: { "content-type": "application/problem+json" },
@@ -110,12 +113,13 @@ export function createIamCatalogRoutes(options: {
       if (access.response) return access.response;
       const input = bodyObject(body);
       if (
-        !/^[a-z][a-z0-9-]{0,62}$/.test(params.key) ||
+        !SERVICE_KEY_PATTERN.test(params.key) ||
         (input?.name !== undefined &&
           (typeof input.name !== "string" ||
             input.name.trim().length === 0 ||
             input.name.length > 160)) ||
-        (input?.ownerUserId !== undefined && typeof input.ownerUserId !== "string") ||
+        (input?.ownerUserId !== undefined &&
+          (typeof input.ownerUserId !== "string" || !UUID_PATTERN.test(input.ownerUserId))) ||
         (input?.status !== undefined && !["active", "inactive"].includes(String(input.status)))
       ) {
         return problem(400, "invalid_request", "Invalid service update");
@@ -178,6 +182,8 @@ export function createIamCatalogRoutes(options: {
     .patch("/api/v1/iam/catalog/:id", async ({ body, params, request }) => {
       const access = await actor(request);
       if (access.response) return access.response;
+      if (!UUID_PATTERN.test(params.id))
+        return problem(400, "invalid_request", "Invalid catalogue entry ID");
       const input = bodyObject(body);
       if (!input || !["active", "inactive"].includes(String(input.status))) {
         return problem(400, "invalid_request", "Invalid catalogue entry status");
@@ -193,6 +199,8 @@ export function createIamCatalogRoutes(options: {
       }
     })
     .get("/api/v1/iam/catalog/:service", async ({ params }) => {
+      if (!SERVICE_KEY_PATTERN.test(params.service))
+        return problem(400, "invalid_request", "Invalid service key");
       try {
         const catalogue = await getServiceCatalogue(options.database, params.service);
         return {

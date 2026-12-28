@@ -47,6 +47,8 @@ function lifecycleProblem(error: unknown) {
   return problem(500, "internal_error", "User lifecycle change failed");
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export function createUserRoutes(options: {
   applicationSecret: string;
   auth: Auth;
@@ -104,6 +106,7 @@ export function createUserRoutes(options: {
     .get("/:id", async ({ params, request }) => {
       const access = await privilegedActor(request);
       if (access.response) return access.response;
+      if (!UUID_PATTERN.test(params.id)) return problem(400, "invalid_request", "Invalid user ID");
       try {
         return await getPlatformUserAdministration(options.database, params.id, access.actor!);
       } catch (error) {
@@ -113,6 +116,7 @@ export function createUserRoutes(options: {
     .post("/:id/sessions/revoke", async ({ body, params, request }) => {
       const access = await privilegedActor(request);
       if (access.response) return access.response;
+      if (!UUID_PATTERN.test(params.id)) return problem(400, "invalid_request", "Invalid user ID");
       const input =
         body && typeof body === "object" ? (body as Record<string, unknown>) : undefined;
       if (!input || !["administrative", "compromised"].includes(String(input.reason)))
@@ -131,6 +135,7 @@ export function createUserRoutes(options: {
     .patch("/:id/status", async ({ body, params, request }) => {
       const access = await privilegedActor(request);
       if (access.response) return access.response;
+      if (!UUID_PATTERN.test(params.id)) return problem(400, "invalid_request", "Invalid user ID");
 
       const input =
         body && typeof body === "object" ? (body as Record<string, unknown>) : undefined;
@@ -151,6 +156,7 @@ export function createUserRoutes(options: {
     .delete("/:id", async ({ params, request }) => {
       const access = await privilegedActor(request);
       if (access.response) return access.response;
+      if (!UUID_PATTERN.test(params.id)) return problem(400, "invalid_request", "Invalid user ID");
 
       try {
         await deleteUser(options.database, params.id, access.actor!);

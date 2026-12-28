@@ -57,7 +57,7 @@ export async function listIamPolicies(
         actor,
         organizationId: null,
         outcome: "denied",
-        service: input.service ?? "*",
+        service: input.service ? await resolveAuditService(transaction, input.service) : "*",
       });
       return { kind: "denied" as const };
     }
@@ -191,6 +191,21 @@ async function audit(
   });
 }
 
+/**
+ * F-02: resolve the service string against the services table before using it
+ * as an audit-row discriminator. Prevents a denied caller from polluting a
+ * third party's service-scoped audit stream by choosing an arbitrary service
+ * string. Returns "<unknown>" for unrecognised services.
+ */
+async function resolveAuditService(transaction: Transaction, service: string): Promise<string> {
+  const [known] = await transaction
+    .select({ key: services.key })
+    .from(services)
+    .where(eq(services.key, service))
+    .limit(1);
+  return known ? known.key : "<unknown>";
+}
+
 function isUniqueViolation(error: unknown) {
   let current = error;
   while (current && typeof current === "object") {
@@ -216,7 +231,7 @@ export async function createIamPolicy(
           actor,
           organizationId: null,
           outcome: "denied",
-          service: input.service,
+          service: await resolveAuditService(transaction, input.service),
         });
         return { kind: "denied" as const };
       }

@@ -124,6 +124,18 @@ const apiEnvironmentSchema = sharedEnvironmentSchema
         path: ["TRUSTED_PROXY_CIDRS"],
       });
     }
+    // F-08: /metrics exposes operational metadata (request volumes, auth failure
+    // rates, rate-limit rejections). In production it must not be readable by
+    // unauthenticated peers on the shared edge network.
+    if (environment.NODE_ENV === "production" && !environment.METRICS_TOKEN?.trim()) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "METRICS_TOKEN (or METRICS_TOKEN_FILE) is required in production; " +
+          "/metrics exposes operational metadata without it",
+        path: ["METRICS_TOKEN"],
+      });
+    }
   });
 
 const workerEnvironmentSchema = sharedEnvironmentSchema.extend({

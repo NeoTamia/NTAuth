@@ -105,11 +105,23 @@ async function auditDenied(
   input: { grantId?: string; organizationId: string | null; service?: string; userId?: string },
   actor: Actor,
 ) {
+  // F-02: validate the service string against the services table before using
+  // it as an audit-row discriminator. Prevents a denied caller from polluting
+  // a third party's service-scoped audit stream.
+  let auditService: string | null = null;
+  if (input.service) {
+    const [known] = await transaction
+      .select({ key: services.key })
+      .from(services)
+      .where(eq(services.key, input.service))
+      .limit(1);
+    auditService = known ? known.key : "<unknown>";
+  }
   await transaction.insert(auditEvents).values({
     action,
     actorUserId: actor.userId,
     metadata: {
-      service: input.service ?? null,
+      service: auditService,
       targetUserId: input.userId ?? null,
     },
     organizationId: input.organizationId,
