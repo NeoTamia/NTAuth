@@ -138,7 +138,7 @@ type MfaEnrollmentResult =
   | { kind: "not_platform_admin" }
   | { kind: "current_code_required" }
   | { kind: "invalid_current_code" }
-  | { kind: "locked" };
+  | { kind: "locked"; lockedUntil?: Date };
 
 export async function beginMfaEnrollment(
   connection: DatabaseConnection,
@@ -191,7 +191,7 @@ export async function beginMfaEnrollment(
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
           values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "locked" })}::jsonb)
         `;
-        return { kind: "locked" };
+        return { kind: "locked", lockedUntil };
       }
       if (!input.currentCode) {
         await transaction`
@@ -222,11 +222,14 @@ export async function beginMfaEnrollment(
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
           values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid_or_replayed_current_code", failedAttempts: newFailedAttempts })}::jsonb)
         `;
-        return shouldLock ? { kind: "locked" } : { kind: "invalid_current_code" };
+        return shouldLock
+          ? { kind: "locked", lockedUntil: lockUntil ?? undefined }
+          : { kind: "invalid_current_code" };
       }
-      // Success: reset failed attempts
+      // Success: reset failed attempts and record the used counter (L-03)
+      // to prevent replaying the same TOTP code within the 30-60s window.
       await transaction`
-        update mfa_enrollments set failed_attempts = 0, locked_until = null, updated_at = ${now.toISOString()}
+        update mfa_enrollments set failed_attempts = 0, locked_until = null, last_used_counter = ${currentCounter}, updated_at = ${now.toISOString()}
         where user_id = ${input.userId}
       `;
       await transaction`

@@ -18,7 +18,11 @@ import { createIamPolicyRoutes } from "./iam-policies";
 import { createMfaRoutes } from "./mfa";
 import { createOrganizationRoutes } from "./organizations";
 import { createPasswordRoutes } from "./passwords";
-import { createRedisRateLimitStore, createRequestRateLimiter } from "./rate-limit";
+import {
+  createPasswordGuard,
+  createRedisRateLimitStore,
+  createRequestRateLimiter,
+} from "./rate-limit";
 import { createApiObservability } from "./observability";
 import { createSigningKeyRoutes } from "./signing-keys";
 import { createServiceGrantRoutes } from "./service-grants";
@@ -52,6 +56,7 @@ export function createRuntime(environment: ApiEnvironment) {
     trustedOrigins: environment.CORS_ORIGINS,
   });
   const policyCache = createIamPermissionCache({ client: redis, connect: connectRedis, database });
+  const rateLimitStore = createRedisRateLimitStore({ client: redis, connect: connectRedis });
   const requestLimiter = environment.RATE_LIMIT_ENABLED
     ? createRequestRateLimiter({
         configuration: {
@@ -65,7 +70,7 @@ export function createRuntime(environment: ApiEnvironment) {
           recoveryWindowSeconds: environment.RATE_LIMIT_RECOVERY_WINDOW_SECONDS,
         },
         keySecret: environment.BETTER_AUTH_SECRET,
-        store: createRedisRateLimitStore({ client: redis, connect: connectRedis }),
+        store: rateLimitStore,
         trustedProxyCidrs: environment.TRUSTED_PROXY_CIDRS,
       })
     : undefined;
@@ -114,14 +119,24 @@ export function createRuntime(environment: ApiEnvironment) {
     auth,
     database,
   });
+  const passwordGuard = environment.RATE_LIMIT_ENABLED
+    ? createPasswordGuard({
+        keySecret: environment.BETTER_AUTH_SECRET,
+        lockSeconds: environment.RATE_LIMIT_LOCKOUT_SECONDS,
+        store: rateLimitStore,
+        threshold: environment.RATE_LIMIT_LOCKOUT_THRESHOLD,
+      })
+    : undefined;
   const mfaRoutes = createMfaRoutes({
     applicationSecret: environment.BETTER_AUTH_SECRET,
     auth,
     database,
+    passwordGuard,
   });
   const passwordRoutes = createPasswordRoutes({
     auth,
     database,
+    passwordGuard,
     resetPasswordURL: `${environment.CORS_ORIGINS[0]}/auth/reset-password`,
   });
   const organizationRoutes = createOrganizationRoutes({

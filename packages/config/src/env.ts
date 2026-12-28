@@ -84,27 +84,47 @@ const bootstrapAdminEnvironmentSchema = databaseEnvironmentSchema
     }
   });
 
-const apiEnvironmentSchema = sharedEnvironmentSchema.extend({
-  API_HOST: z.string().trim().min(1),
-  API_PORT: z.coerce.number().int().min(1).max(65_535),
-  AUTH_BASE_URL: httpUrl,
-  BETTER_AUTH_SECRET: z.string().min(32),
-  CORS_ORIGINS: z
-    .string()
-    .transform((value) => value.split(",").map((origin) => origin.trim()))
-    .pipe(z.array(httpUrl).min(1)),
-  RATE_LIMIT_ENABLED: optionalBoolean.default(true),
-  RATE_LIMIT_LOCKOUT_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),
-  RATE_LIMIT_LOCKOUT_THRESHOLD: z.coerce.number().int().min(2).max(100).default(8),
-  RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().min(1).max(10_000).default(10),
-  RATE_LIMIT_LOGIN_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
-  RATE_LIMIT_OAUTH_MAX: z.coerce.number().int().min(1).max(10_000).default(30),
-  RATE_LIMIT_OAUTH_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
-  RATE_LIMIT_RECOVERY_MAX: z.coerce.number().int().min(1).max(10_000).default(5),
-  RATE_LIMIT_RECOVERY_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(300),
-  TRUSTED_PROXY_CIDRS: trustedProxyCidrs,
-  METRICS_TOKEN: optionalString,
-});
+const apiEnvironmentSchema = sharedEnvironmentSchema
+  .extend({
+    API_HOST: z.string().trim().min(1),
+    API_PORT: z.coerce.number().int().min(1).max(65_535),
+    AUTH_BASE_URL: httpUrl,
+    BETTER_AUTH_SECRET: z.string().min(32),
+    CORS_ORIGINS: z
+      .string()
+      .transform((value) => value.split(",").map((origin) => origin.trim()))
+      .pipe(z.array(httpUrl).min(1)),
+    RATE_LIMIT_ENABLED: optionalBoolean.default(true),
+    RATE_LIMIT_LOCKOUT_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),
+    RATE_LIMIT_LOCKOUT_THRESHOLD: z.coerce.number().int().min(2).max(100).default(8),
+    RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().min(1).max(10_000).default(10),
+    RATE_LIMIT_LOGIN_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
+    RATE_LIMIT_OAUTH_MAX: z.coerce.number().int().min(1).max(10_000).default(30),
+    RATE_LIMIT_OAUTH_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
+    RATE_LIMIT_RECOVERY_MAX: z.coerce.number().int().min(1).max(10_000).default(5),
+    RATE_LIMIT_RECOVERY_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(300),
+    TRUSTED_PROXY_CIDRS: trustedProxyCidrs,
+    METRICS_TOKEN: optionalString,
+  })
+  .superRefine((environment, context) => {
+    // M-02: in production with rate limiting enabled, an empty TRUSTED_PROXY_CIDRS
+    // means all clients share a single "direct" IP bucket — 10 requests/min from
+    // any client would 429 the entire platform. Fail fast instead of degrading
+    // silently into a global denial of service.
+    if (
+      environment.NODE_ENV === "production" &&
+      environment.RATE_LIMIT_ENABLED &&
+      environment.TRUSTED_PROXY_CIDRS.length === 0
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "TRUSTED_PROXY_CIDRS must be set in production when RATE_LIMIT_ENABLED=true; " +
+          "an empty list collapses all clients into one shared IP bucket",
+        path: ["TRUSTED_PROXY_CIDRS"],
+      });
+    }
+  });
 
 const workerEnvironmentSchema = sharedEnvironmentSchema.extend({
   EMAIL_OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(300_000),

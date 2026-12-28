@@ -18,6 +18,7 @@ import {
 } from "@neotamia/db";
 
 import type { createAuth } from "./auth/auth";
+import type { PasswordGuard } from "./rate-limit";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -88,6 +89,7 @@ export function createMfaRoutes(options: {
   applicationSecret: string;
   auth: Auth;
   database: DatabaseConnection;
+  passwordGuard?: PasswordGuard;
 }) {
   return new Elysia({ prefix: "/api/v1/mfa" })
     .get("/status", async ({ request }) => {
@@ -127,6 +129,30 @@ export function createMfaRoutes(options: {
         body && typeof body === "object" ? (body as Record<string, unknown>) : undefined;
       if (typeof input?.password !== "string")
         return problem(400, "invalid_request", "Password is required");
+
+      // H-01: per-user password guard — prevents brute-force of the current
+      // password by a stolen session cookie.
+      if (options.passwordGuard) {
+        const guard = await options.passwordGuard.check(current.user.id);
+        if (!guard.allowed) {
+          return new Response(
+            JSON.stringify({
+              code: "password_guard_locked",
+              status: 429,
+              title: "Too many failed password attempts",
+              type: "urn:ntauth:error:password_guard_locked",
+            }),
+            {
+              headers: {
+                "content-type": "application/problem+json",
+                "retry-after": String(guard.retryAfter),
+              },
+              status: 429,
+            },
+          );
+        }
+      }
+
       const [credential] = await options.database.db
         .select({ password: account.password })
         .from(account)
@@ -135,8 +161,13 @@ export function createMfaRoutes(options: {
       if (
         !credential?.password ||
         !(await verifyPassword({ hash: credential.password, password: input.password }))
-      )
+      ) {
+        // H-01: record the failed password attempt
+        await options.passwordGuard?.recordFailure(current.user.id);
         return problem(403, "invalid_current_password", "Current password is invalid");
+      }
+      // Success: clear any accumulated failures
+      await options.passwordGuard?.clear(current.user.id);
       const result = await beginMfaEnrollment(options.database, {
         applicationSecret: options.applicationSecret,
         currentCode: request.headers.get("x-ntauth-totp") ?? undefined,
@@ -157,12 +188,26 @@ export function createMfaRoutes(options: {
           "invalid_mfa_challenge",
           "Current TOTP code is invalid or already used",
         );
-      if (result.kind === "locked")
-        return problem(
-          429,
-          "mfa_locked",
-          "TOTP temporarily locked due to too many failed attempts",
+      if (result.kind === "locked") {
+        const retryAfter = result.lockedUntil
+          ? Math.max(1, Math.ceil((result.lockedUntil.getTime() - Date.now()) / 1_000))
+          : 900;
+        return new Response(
+          JSON.stringify({
+            code: "mfa_locked",
+            status: 429,
+            title: "TOTP temporarily locked due to too many failed attempts",
+            type: "urn:ntauth:error:mfa_locked",
+          }),
+          {
+            headers: {
+              "content-type": "application/problem+json",
+              "retry-after": String(retryAfter),
+            },
+            status: 429,
+          },
         );
+      }
       return Response.json({ totpURI: result.totpURI });
     })
     .post("/verify", async ({ body, request }) => {

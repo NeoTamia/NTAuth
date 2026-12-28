@@ -12,6 +12,7 @@ import {
 } from "@neotamia/db";
 
 import type { createAuth } from "./auth/auth";
+import type { PasswordGuard } from "./rate-limit";
 
 type Auth = ReturnType<typeof createAuth>;
 const PASSWORD_MIN = 12;
@@ -35,6 +36,7 @@ function validPassword(value: unknown): value is string {
 export function createPasswordRoutes(options: {
   auth: Auth;
   database: DatabaseConnection;
+  passwordGuard?: PasswordGuard;
   resetPasswordURL: string;
 }) {
   return new Elysia({ prefix: "/api/v1/password" })
@@ -70,6 +72,30 @@ export function createPasswordRoutes(options: {
       const input = bodyOf(body);
       if (typeof input?.currentPassword !== "string" || !validPassword(input.password))
         return problem(400, "invalid_request", "Invalid password change request");
+
+      // H-01: per-user password guard — prevents brute-force of the current
+      // password by a stolen session cookie.
+      if (options.passwordGuard) {
+        const guard = await options.passwordGuard.check(current.user.id);
+        if (!guard.allowed) {
+          return new Response(
+            JSON.stringify({
+              code: "password_guard_locked",
+              status: 429,
+              title: "Too many failed password attempts",
+              type: "urn:ntauth:error:password_guard_locked",
+            }),
+            {
+              headers: {
+                "content-type": "application/problem+json",
+                "retry-after": String(guard.retryAfter),
+              },
+              status: 429,
+            },
+          );
+        }
+      }
+
       try {
         await changePassword(
           options.database,
@@ -83,10 +109,15 @@ export function createPasswordRoutes(options: {
             userId: current.user.id,
           },
         );
+        // Success: clear any accumulated failures
+        await options.passwordGuard?.clear(current.user.id);
         return Response.json({ status: "changed" });
       } catch (error) {
-        if (error instanceof InvalidCurrentPasswordError)
+        if (error instanceof InvalidCurrentPasswordError) {
+          // H-01: record the failed password attempt
+          await options.passwordGuard?.recordFailure(current.user.id);
           return problem(400, "invalid_current_password", "Current password is invalid");
+        }
         return problem(400, "password_change_failed", "Password could not be changed");
       }
     });

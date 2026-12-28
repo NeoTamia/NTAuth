@@ -240,22 +240,39 @@ function unavailableProblem() {
   );
 }
 
-function ipToBigInt(ip: string): bigint | null {
+function ipToBigInt(ip: string): { value: bigint; family: 4 | 6 } | null {
   // IPv4
   const v4 = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (v4) {
     const parts = v4.slice(1).map(Number);
     if (parts.some((p) => p > 255)) return null;
-    return (
-      (BigInt(parts[0]!) << 24n) |
-      (BigInt(parts[1]!) << 16n) |
-      (BigInt(parts[2]!) << 8n) |
-      BigInt(parts[3]!)
-    );
+    return {
+      value:
+        (BigInt(parts[0]!) << 24n) |
+        (BigInt(parts[1]!) << 16n) |
+        (BigInt(parts[2]!) << 8n) |
+        BigInt(parts[3]!),
+      family: 4,
+    };
   }
-  // IPv6 (simplified: handle full and compressed forms)
+  // IPv6 (handle full, compressed, and IPv4-mapped forms)
   if (ip.includes(":")) {
     let normalized = ip.toLowerCase();
+    // Handle IPv4-mapped IPv6 (e.g. ::ffff:10.0.0.1)
+    const v4Mapped = normalized.match(/^(.+):(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4Mapped) {
+      const prefix = v4Mapped[1]!;
+      const parts = v4Mapped.slice(2).map(Number);
+      if (parts.some((p) => p > 255)) return null;
+      const v4Value =
+        (BigInt(parts[0]!) << 24n) |
+        (BigInt(parts[1]!) << 16n) |
+        (BigInt(parts[2]!) << 8n) |
+        BigInt(parts[3]!);
+      const hi = (v4Value >> 16n).toString(16);
+      const lo = (v4Value & 0xffffn).toString(16);
+      normalized = `${prefix}:${hi}:${lo}`;
+    }
     // Handle :: compression
     const doubleColon = normalized.indexOf("::");
     if (doubleColon !== -1) {
@@ -276,7 +293,7 @@ function ipToBigInt(ip: string): bigint | null {
       if (Number.isNaN(value) || value > 0xffff) return null;
       result = (result << 16n) | BigInt(value);
     }
-    return result;
+    return { value: result, family: 6 };
   }
   return null;
 }
@@ -284,15 +301,16 @@ function ipToBigInt(ip: string): bigint | null {
 function cidrMatches(ip: string, cidr: string): boolean {
   const [network, prefixLen] = cidr.split("/");
   if (!network) return false;
-  const ipValue = ipToBigInt(ip);
-  const networkValue = ipToBigInt(network);
-  if (ipValue === null || networkValue === null) return false;
-  const isIpv6 = ip.includes(":");
-  const bits = isIpv6 ? 128n : 32n;
-  const prefix = BigInt(prefixLen ?? (isIpv6 ? 128 : 32));
+  const ipParsed = ipToBigInt(ip);
+  const networkParsed = ipToBigInt(network);
+  if (ipParsed === null || networkParsed === null) return false;
+  // M-01(c): reject cross-family matches (IPv4 vs IPv6)
+  if (ipParsed.family !== networkParsed.family) return false;
+  const bits = ipParsed.family === 6 ? 128n : 32n;
+  const prefix = BigInt(prefixLen ?? (ipParsed.family === 6 ? 128 : 32));
   if (prefix > bits) return false;
   const shift = bits - prefix;
-  return ipValue >> shift === networkValue >> shift;
+  return ipParsed.value >> shift === networkParsed.value >> shift;
 }
 
 function isTrustedProxy(ip: string, trustedCidrs: readonly string[]): boolean {
@@ -321,8 +339,9 @@ function clientAddress(request: Request, trustedCidrs: readonly string[]) {
     const leftmost = hops[0];
     if (leftmost && /^[0-9a-f:.]{2,45}$/i.test(leftmost)) return leftmost.toLowerCase();
   }
-  const real = request.headers.get("x-real-ip")?.trim();
-  if (real && /^[0-9a-f:.]{2,45}$/i.test(real)) return real.toLowerCase();
+  // M-01(a): do NOT fall back to x-real-ip — it is trivially spoofable by any
+  // direct client. Without XFF, we cannot determine the client IP behind a
+  // proxy, so return "unknown" (shared bucket) rather than trusting a header.
   return "unknown";
 }
 
@@ -483,3 +502,53 @@ export function createRequestRateLimiter(options: {
 }
 
 export type RequestRateLimiter = ReturnType<typeof createRequestRateLimiter>;
+
+/**
+ * Per-user password verification guard (H-01). Prevents brute-force of the
+ * current password on authenticated endpoints (/api/v1/password/change,
+ * /api/v1/mfa/enroll) where the global rate limiter cannot extract a
+ * per-user subject at check() time.
+ *
+ * Uses the same Redis store as the global limiter. Failures are tracked per
+ * userId; after `threshold` failures within `windowSeconds`, the user is
+ * locked out for `lockSeconds`.
+ */
+export function createPasswordGuard(options: {
+  keySecret: string;
+  lockSeconds?: number;
+  store: RateLimitStore;
+  threshold?: number;
+  windowSeconds?: number;
+}) {
+  const threshold = options.threshold ?? 8;
+  const windowSeconds = options.windowSeconds ?? 300;
+  const lockSeconds = options.lockSeconds ?? 900;
+
+  const guardKey = async (userId: string) =>
+    `ntauth:password-guard:${await keyedHash(options.keySecret, userId)}`;
+
+  return {
+    async check(userId: string): Promise<{ allowed: boolean; retryAfter: number }> {
+      const key = await guardKey(userId);
+      const lockedFor = await options.store.lockRetryAfter(`${key}:lock`);
+      if (lockedFor > 0) return { allowed: false, retryAfter: lockedFor };
+      return { allowed: true, retryAfter: 0 };
+    },
+    async recordFailure(userId: string): Promise<void> {
+      const key = await guardKey(userId);
+      await options.store.recordFailure(
+        `${key}:failures`,
+        `${key}:lock`,
+        threshold,
+        windowSeconds,
+        lockSeconds,
+      );
+    },
+    async clear(userId: string): Promise<void> {
+      const key = await guardKey(userId);
+      await options.store.clearFailures(`${key}:failures`);
+    },
+  };
+}
+
+export type PasswordGuard = ReturnType<typeof createPasswordGuard>;
