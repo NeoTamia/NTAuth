@@ -570,15 +570,19 @@ export function createRequestRateLimiter(options: {
           scope.lockout.windowSeconds,
           scope.lockout.seconds,
         );
-        // L-02: also record against the subject-level lock (3x threshold since
-        // it spans all IPs). Prevents distributed password guessing.
-        await options.store.recordFailure(
-          `${scope.subjectLockKey}:failures`,
-          `${scope.subjectLockKey}:lock`,
-          scope.lockout.threshold * 3,
-          scope.lockout.windowSeconds,
-          scope.lockout.seconds,
-        );
+        // M-2: only count authentication failures (401/403) toward the
+        // subject-level lock. Form errors (400/415) must not count — otherwise
+        // an unauthenticated attacker can lock out any account by sending
+        // malformed requests from a few IPs (targeted DoS).
+        if (status === 401 || status === 403) {
+          await options.store.recordFailure(
+            `${scope.subjectLockKey}:failures`,
+            `${scope.subjectLockKey}:lock`,
+            scope.lockout.threshold * 3,
+            scope.lockout.windowSeconds,
+            scope.lockout.seconds,
+          );
+        }
       }
     } catch {
       // The next protected request fails closed in check(); response delivery must not be changed.

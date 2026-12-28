@@ -42,6 +42,12 @@ export function createAuth(options: AuthOptions) {
         sameSite: "lax",
         secure: options.secureCookies ?? false,
       },
+      // M-1: disable native better-auth endpoints that duplicate our protected
+      // equivalents. The native /change-password and /delete-user accept the
+      // current password without PasswordGuard or MFA, allowing brute-force
+      // by a stolen session cookie. NTAuth provides /api/v1/password/change
+      // (PasswordGuard) and /api/v1/users/:id (MFA + platform_admin) instead.
+      disabledPaths: ["/change-password", "/delete-user", "/set-password"],
       ipAddress: options.trustedProxies?.length
         ? {
             ipAddressHeaders: ["x-forwarded-for", "x-real-ip"],

@@ -85,8 +85,13 @@ export function createInvitationRoutes(options: {
       const email = input?.email;
       const organizationId = input?.organizationId;
       const role = input?.role;
+      // L-5: validate email format — prevent arbitrary strings from being
+      // persisted and used as account addresses on acceptance.
+      const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (
         typeof email !== "string" ||
+        !emailPattern.test(email) ||
+        email.length > 320 ||
         typeof organizationId !== "string" ||
         !["owner", "admin", "member"].includes(String(role))
       )

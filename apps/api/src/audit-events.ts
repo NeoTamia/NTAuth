@@ -77,7 +77,9 @@ function auditProblem(error: unknown) {
 
 function csvCell(value: unknown) {
   let text = value === null || value === undefined ? "" : String(value);
-  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  // L-7: guard against CSV formula injection — include TAB and CR which can
+  // also trigger formula evaluation in some spreadsheet applications.
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return `"${text.replaceAll('"', '""')}"`;
 }
 
