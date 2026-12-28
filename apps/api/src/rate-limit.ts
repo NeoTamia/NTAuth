@@ -7,6 +7,13 @@ local ttl = redis.call('TTL', KEYS[1])
 if count > tonumber(ARGV[1]) then return {0, ttl, count} end
 return {1, ttl, count}
 `;
+const PEEK_SCRIPT = `
+local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < 0 then ttl = tonumber(ARGV[2]) end
+if count >= tonumber(ARGV[1]) then return {0, ttl, count} end
+return {1, ttl, count}
+`;
 const FAILURE_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
 if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
@@ -23,6 +30,7 @@ export interface RateLimitStore {
   clearFailures(key: string): Promise<void>;
   consume(key: string, max: number, windowSeconds: number): Promise<RateLimitDecision>;
   lockRetryAfter(key: string): Promise<number>;
+  peek(key: string, max: number, windowSeconds: number): Promise<RateLimitDecision>;
   recordFailure(
     failureKey: string,
     lockKey: string,
@@ -59,6 +67,18 @@ export function createRedisRateLimitStore(options: {
       await options.connect();
       return Math.max(0, await options.client.ttl(`${key}:lock`));
     },
+    async peek(key, max, windowSeconds) {
+      await options.connect();
+      const result = (await options.client.eval(PEEK_SCRIPT, {
+        arguments: [String(max), String(windowSeconds)],
+        keys: [key],
+      })) as [number, number, number];
+      return {
+        allowed: result[0] === 1,
+        remaining: Math.max(0, max - result[2]),
+        retryAfter: Math.max(1, result[1]),
+      };
+    },
     async recordFailure(failureKey, lockKey, threshold, windowSeconds, lockSeconds) {
       await options.connect();
       return Number(
@@ -79,6 +99,10 @@ type Rule = {
   path: string;
   subject: "client_id" | "email" | "token";
   windowSeconds: number;
+  /** Consume the subject bucket in check() instead of observe(). For endpoints
+   *  that return 2xx on both success and failure (e.g. password forgot returns
+   *  202 for any email), the subject must be metered upfront. */
+  consumeSubjectInCheck?: boolean;
 };
 
 export type RateLimitConfiguration = {
@@ -120,6 +144,7 @@ function rules(configuration: RateLimitConfiguration): readonly Rule[] {
     },
     {
       id: "password-forgot",
+      consumeSubjectInCheck: true,
       max: configuration.recoveryMax,
       method: "POST",
       path: "/api/v1/password/forgot",
@@ -152,6 +177,7 @@ function rules(configuration: RateLimitConfiguration): readonly Rule[] {
     },
     {
       id: "email-verification-request",
+      consumeSubjectInCheck: true,
       max: configuration.recoveryMax,
       method: "POST",
       path: "/api/v1/email-verification/request",
@@ -184,6 +210,7 @@ type RequestScope = {
   subjectKey: string;
   ruleMax: number;
   windowSeconds: number;
+  consumeSubjectInCheck: boolean;
 };
 
 function rateLimitProblem(retryAfter: number, reason: "locked" | "rate_limited") {
@@ -307,6 +334,7 @@ export function createRequestRateLimiter(options: {
       subjectKey,
       ruleMax: rule.max,
       windowSeconds: rule.windowSeconds,
+      consumeSubjectInCheck: rule.consumeSubjectInCheck ?? false,
     });
     try {
       const lockedFor = rule.lockout ? await options.store.lockRetryAfter(compositeKey) : 0;
@@ -315,8 +343,8 @@ export function createRequestRateLimiter(options: {
         return rateLimitProblem(lockedFor, "locked");
       }
 
-      // Consume IP bucket FIRST. If IP is refused, return immediately without
-      // touching the subject bucket — prevents anonymous subject-bucket pinning (F-01).
+      // 1. Consume IP bucket FIRST. If refused, return without touching the
+      //    subject bucket — prevents anonymous subject-bucket pinning (F-01).
       const ipDecision = await options.store.consume(
         `${prefix}:ip:${ipHash}`,
         rule.max,
@@ -325,6 +353,30 @@ export function createRequestRateLimiter(options: {
       if (!ipDecision.allowed) {
         scopes.delete(request);
         return rateLimitProblem(ipDecision.retryAfter, "rate_limited");
+      }
+
+      // 2. Enforce the subject bucket.
+      if (rule.consumeSubjectInCheck) {
+        // Recovery endpoints return 2xx on both success and failure, so the
+        // subject must be metered here (Opus finding 5).
+        const subjectDecision = await options.store.consume(
+          subjectKey,
+          rule.max * 3,
+          rule.windowSeconds,
+        );
+        if (!subjectDecision.allowed) {
+          scopes.delete(request);
+          return rateLimitProblem(subjectDecision.retryAfter, "rate_limited");
+        }
+      } else {
+        // Auth endpoints: read-only peek. The subject bucket is consumed in
+        // observe() only on failure (status >= 400), so successful logins don't
+        // drain the victim's quota and anonymous flooding can't pin it.
+        const subjectPeek = await options.store.peek(subjectKey, rule.max * 3, rule.windowSeconds);
+        if (!subjectPeek.allowed) {
+          scopes.delete(request);
+          return rateLimitProblem(subjectPeek.retryAfter, "rate_limited");
+        }
       }
     } catch {
       scopes.delete(request);
@@ -340,14 +392,12 @@ export function createRequestRateLimiter(options: {
         if (scope.lockout) await options.store.clearFailures(scope.compositeKey);
         return;
       }
-      // Only failed requests (status >= 400) consume the subject bucket.
-      // This prevents anonymous request flooding from pinning a victim's subject quota (F-01).
-      const subjectDecision = await options.store.consume(
-        scope.subjectKey,
-        scope.ruleMax * 3,
-        scope.windowSeconds,
-      );
-      if (!subjectDecision.allowed) return; // Subject already limited; lockout still applies below.
+      // Failed request: consume the subject bucket (unless already metered in
+      // check() for recovery routes) and ALWAYS record the lockout failure.
+      // Never skip recordFailure based on the subject decision (Opus finding 2).
+      if (!scope.consumeSubjectInCheck) {
+        await options.store.consume(scope.subjectKey, scope.ruleMax * 3, scope.windowSeconds);
+      }
       if (scope.lockout) {
         await options.store.recordFailure(
           scope.compositeKey,

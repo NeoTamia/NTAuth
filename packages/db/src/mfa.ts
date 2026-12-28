@@ -269,8 +269,18 @@ export async function verifyMfaEnrollment(
   now = new Date(),
 ) {
   const result = await connection.client.begin(async (transaction) => {
-    const [enrollment] = await transaction<{ encryptedSecret: string; verifiedAt: Date | null }[]>`
-      select encrypted_secret as "encryptedSecret", verified_at as "verifiedAt"
+    const [enrollment] = await transaction<
+      {
+        encryptedSecret: string;
+        failedAttempts: number;
+        lockedUntil: Date | string | null;
+        verifiedAt: Date | null;
+      }[]
+    >`
+      select encrypted_secret as "encryptedSecret",
+             failed_attempts as "failedAttempts",
+             locked_until as "lockedUntil",
+             verified_at as "verifiedAt"
       from mfa_enrollments where user_id = ${input.userId} for update
     `;
     if (!enrollment || enrollment.verifiedAt) {
@@ -280,20 +290,44 @@ export async function verifyMfaEnrollment(
       `;
       return false;
     }
+
+    // Check lockout (Opus finding 6)
+    const lockedUntil = enrollment.lockedUntil ? new Date(enrollment.lockedUntil) : undefined;
+    if (lockedUntil && lockedUntil > now) {
+      await transaction`
+        insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
+        values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
+      `;
+      throw new MfaLockedError();
+    }
+
     const counter = await matchingCounter(
       await decryptTotpSecret(enrollment.encryptedSecret, input.applicationSecret),
       input.code,
       now,
     );
     if (counter === undefined) {
+      // Count failed attempt toward lockout (Opus finding 6)
+      const newFailedAttempts = enrollment.failedAttempts + 1;
+      const shouldLock = newFailedAttempts >= MFA_MAX_FAILED_ATTEMPTS;
+      const lockUntil = shouldLock ? new Date(now.getTime() + MFA_LOCKOUT_SECONDS * 1_000) : null;
+      await transaction`
+        update mfa_enrollments
+        set failed_attempts = ${shouldLock ? 0 : newFailedAttempts},
+            locked_until = ${lockUntil ? lockUntil.toISOString() : null},
+            updated_at = ${now.toISOString()}
+        where user_id = ${input.userId}
+      `;
       await transaction`
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-        values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, '{}'::jsonb)
+        values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid", failedAttempts: newFailedAttempts })}::jsonb)
       `;
+      if (shouldLock) throw new MfaLockedError();
       return false;
     }
+    // Success: reset failed attempts
     await transaction`
-      update mfa_enrollments set verified_at = ${now.toISOString()}, last_used_counter = ${counter}, updated_at = ${now.toISOString()}
+      update mfa_enrollments set verified_at = ${now.toISOString()}, last_used_counter = ${counter}, failed_attempts = 0, locked_until = null, updated_at = ${now.toISOString()}
       where user_id = ${input.userId}
     `;
     const elevatedUntil = new Date(now.getTime() + MFA_ELEVATION_SECONDS * 1_000);
@@ -348,16 +382,8 @@ export async function enforcePlatformAdminMfa(
       return "enrollment_required" as const;
     }
 
-    // Check lockout
-    const lockedUntil = enrollment.lockedUntil ? new Date(enrollment.lockedUntil) : undefined;
-    if (lockedUntil && lockedUntil > now) {
-      await transaction`
-        insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-        values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
-      `;
-      return "locked" as const;
-    }
-
+    // Check session elevation FIRST (Opus finding 4): an already-elevated
+    // session must not be blocked by a lockout caused by other sessions.
     const [activeSession] = await transaction<{ mfaVerifiedUntil: Date | string | null }[]>`
       select mfa_verified_until as "mfaVerifiedUntil" from session
       where id = ${input.sessionId} and user_id = ${input.userId} and expires_at > ${now.toISOString()}
@@ -370,13 +396,26 @@ export async function enforcePlatformAdminMfa(
     if (mfaVerifiedUntil && mfaVerifiedUntil > now) {
       return "elevated" as const;
     }
-    const counter = input.code
-      ? await matchingCounter(
-          await decryptTotpSecret(enrollment.encryptedSecret, input.applicationSecret),
-          input.code,
-          now,
-        )
-      : undefined;
+
+    // Check lockout AFTER elevation check (Opus finding 4)
+    const lockedUntil = enrollment.lockedUntil ? new Date(enrollment.lockedUntil) : undefined;
+    if (lockedUntil && lockedUntil > now) {
+      await transaction`
+        insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
+        values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
+      `;
+      return "locked" as const;
+    }
+
+    // Missing code is not a failed guess (Opus finding 3): return without
+    // touching the counter so API clients that prompt on 403 don't lose strikes.
+    if (!input.code) return "code_required" as const;
+
+    const counter = await matchingCounter(
+      await decryptTotpSecret(enrollment.encryptedSecret, input.applicationSecret),
+      input.code,
+      now,
+    );
     if (counter === undefined || (enrollment.lastUsedCounter ?? -1) >= counter) {
       const newFailedAttempts = enrollment.failedAttempts + 1;
       const shouldLock = newFailedAttempts >= MFA_MAX_FAILED_ATTEMPTS;
@@ -413,5 +452,6 @@ export async function enforcePlatformAdminMfa(
   if (outcome === "enrollment_required") throw new MfaEnrollmentRequiredError();
   if (outcome === "invalid") throw new InvalidMfaChallengeError();
   if (outcome === "locked") throw new MfaLockedError();
+  if (outcome === "code_required") throw new InvalidMfaChallengeError();
   return outcome;
 }

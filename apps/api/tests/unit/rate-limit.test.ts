@@ -23,6 +23,14 @@ function memoryStore() {
     async lockRetryAfter(key) {
       return locks.get(`${key}:lock`) ?? 0;
     },
+    async peek(key, max, windowSeconds) {
+      const count = counts.get(key) ?? 0;
+      return {
+        allowed: count < max,
+        remaining: Math.max(0, max - count),
+        retryAfter: windowSeconds,
+      };
+    },
     async recordFailure(failureKey, lockKey, threshold, _windowSeconds, lockSeconds) {
       const key = `${failureKey}:failures`;
       const count = (failures.get(key) ?? 0) + 1;
