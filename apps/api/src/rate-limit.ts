@@ -367,10 +367,11 @@ function clientAddress(request: Request, trustedCidrs: readonly string[], peerAd
     }
     return normalizedPeer;
   }
-  // No peer address available (e.g. non-Bun runtime). Fall back to header-based
-  // detection with the existing right-to-left walk. This is less secure but
-  // better than collapsing everyone into one bucket.
-  if (trustedCidrs.length === 0) return "direct";
+  // L-04: no peer address available (e.g. non-Bun runtime). Fail closed with
+  // a per-request unique bucket instead of a shared "direct" bucket — a shared
+  // bucket would let one client DoS everyone. Each request gets its own bucket,
+  // which means no rate limiting but also no cross-client DoS.
+  if (trustedCidrs.length === 0) return `no-peer:${crypto.randomUUID()}`;
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {
     const hops = forwarded

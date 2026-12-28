@@ -132,13 +132,31 @@ export const createApp = (
       }),
     )
     .get("/health", () => ({ status: "ok" }))
-    .get("/metrics", ({ request, set }) => {
+    .get("/metrics", async ({ request, set }) => {
       // M-1: metrics endpoint exposes operational metadata. When METRICS_TOKEN
       // is configured, require a bearer token. Otherwise leave open (current
       // behavior) — operators should network-filter the API port in that case.
       if (options.metricsToken) {
         const auth = request.headers.get("authorization");
-        if (auth !== `Bearer ${options.metricsToken}`) {
+        // L-01: constant-time comparison to prevent timing side-channel on the token.
+        const expected = `Bearer ${options.metricsToken}`;
+        const provided = auth ?? "";
+        const encoder = new TextEncoder();
+        const expectedBuf = encoder.encode(expected);
+        const providedBuf = encoder.encode(provided);
+        // Compare SHA-256 digests in constant time (lengths may differ).
+        const [expectedHash, providedHash] = await Promise.all([
+          crypto.subtle.digest("SHA-256", expectedBuf),
+          crypto.subtle.digest("SHA-256", providedBuf),
+        ]);
+        const expectedArr = new Uint8Array(expectedHash);
+        const providedArr = new Uint8Array(providedHash);
+        let diff = expectedArr.length !== providedArr.length ? 1 : 0;
+        const len = Math.max(expectedArr.length, providedArr.length);
+        for (let i = 0; i < len; i++) {
+          diff |= (expectedArr[i] ?? 0) ^ (providedArr[i] ?? 0);
+        }
+        if (diff !== 0) {
           set.status = 401;
           return { error: "unauthorized" };
         }

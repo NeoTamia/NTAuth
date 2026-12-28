@@ -96,6 +96,7 @@ services:
       BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
       CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
       DATABASE_URL_FILE: /run/secrets/database_url
+      METRICS_TOKEN_FILE: /run/secrets/metrics_token
       NODE_ENV: production
       RATE_LIMIT_ENABLED: "true"
       REDIS_URL: redis://redis:6379
@@ -103,6 +104,7 @@ services:
     secrets:
       - better_auth_secret
       - database_url
+      - metrics_token
     expose:
       - "3001"
     networks:
@@ -290,6 +292,8 @@ secrets:
     file: ${BETTER_AUTH_SECRET_FILE:-./deploy/secrets/better-auth-secret}
   database_url:
     file: ${DATABASE_URL_FILE:-./deploy/secrets/database-url}
+  metrics_token:
+    file: ${METRICS_TOKEN_FILE:-./deploy/secrets/metrics-token}
   postgres_password:
     file: ${POSTGRES_PASSWORD_FILE:-./deploy/secrets/postgres-password}
   smtp_password:

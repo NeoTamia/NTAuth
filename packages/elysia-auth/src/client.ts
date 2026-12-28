@@ -63,7 +63,9 @@ function strictClaims(payload: unknown, options: NTAuthClientOptions): NTAuthAcc
     typeof claims.exp !== "number" ||
     typeof claims.iat !== "number" ||
     typeof claims.jti !== "string" ||
-    !uuidPattern.test(claims.jti) ||
+    claims.jti.length === 0 ||
+    // L-03: do NOT assert UUID format on jti — the authorization server chooses
+    // the format. Aligns with F-10 fix on the API side.
     typeof claims.sid !== "string" ||
     typeof claims.organization_id !== "string" ||
     !uuidPattern.test(claims.organization_id) ||
