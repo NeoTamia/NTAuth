@@ -102,7 +102,7 @@ async function targetBelongsToOrganization(
 async function auditDenied(
   transaction: Transaction,
   action: string,
-  input: { grantId?: string; organizationId: string; service?: string; userId?: string },
+  input: { grantId?: string; organizationId: string | null; service?: string; userId?: string },
   actor: Actor,
 ) {
   await transaction.insert(auditEvents).values({
@@ -168,7 +168,12 @@ export async function createServiceGrant(
         !(await canManage(transaction, actor.userId, input.organizationId)) ||
         !(await targetBelongsToOrganization(transaction, input.organizationId, input.userId))
       ) {
-        await auditDenied(transaction, "service-grant.create", input, actor);
+        await auditDenied(
+          transaction,
+          "service-grant.create",
+          { ...input, organizationId: null },
+          actor,
+        );
         return { kind: "denied" as const };
       }
       const [availableService] = await transaction
@@ -248,7 +253,7 @@ export async function setServiceGrantActive(
       await auditDenied(
         transaction,
         "service-grant.status.change",
-        { ...current, grantId: current.id },
+        { ...current, grantId: current.id, organizationId: null },
         actor,
       );
       return { kind: "denied" as const };
@@ -289,7 +294,7 @@ export async function revokeServiceGrant(
       await auditDenied(
         transaction,
         "service-grant.revoke",
-        { ...current, grantId: current.id },
+        { ...current, grantId: current.id, organizationId: null },
         actor,
       );
       return { kind: "denied" as const };
@@ -330,7 +335,12 @@ export async function listServiceGrants(
 ) {
   const result = await connection.db.transaction(async (transaction) => {
     if (!(await canManage(transaction, actor.userId, input.organizationId))) {
-      await auditDenied(transaction, "service-grant.list", input, actor);
+      await auditDenied(
+        transaction,
+        "service-grant.list",
+        { ...input, organizationId: null },
+        actor,
+      );
       return { kind: "denied" as const };
     }
     const grants = await transaction

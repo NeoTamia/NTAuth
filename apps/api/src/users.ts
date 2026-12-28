@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { Elysia } from "elysia";
 
 import {
@@ -52,7 +53,7 @@ export function createUserRoutes(options: {
   database: DatabaseConnection;
 }) {
   const privilegedActor = async (request: Request) => {
-    const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+    const requestId = safeRequestId(request.headers.get("x-request-id"));
     const actor = await actorFrom(options.auth, request.headers, requestId);
     if (!actor)
       return { response: problem(401, "authentication_required", "Authentication required") };

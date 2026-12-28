@@ -18,11 +18,22 @@ const sharedEnvironment = {
 };
 
 describe("runtime environment validation", () => {
-  test("keeps an injected secret ahead of an optional file reference", async () => {
+  test("prefers the file reference over an injected secret", async () => {
+    // _FILE takes precedence: a rotated secret file must not be silently
+    // overridden by a stale plaintext env var.
     const environment = await materializeSecretFiles(
       { BETTER_AUTH_SECRET: "injected", BETTER_AUTH_SECRET_FILE: "/not/read" },
       ["BETTER_AUTH_SECRET"],
-    );
+    ).catch(() => null);
+
+    // The file read fails (path does not exist), proving _FILE was preferred.
+    expect(environment).toBeNull();
+  });
+
+  test("falls back to the injected secret when no file reference is set", async () => {
+    const environment = await materializeSecretFiles({ BETTER_AUTH_SECRET: "injected" }, [
+      "BETTER_AUTH_SECRET",
+    ]);
 
     expect(environment.BETTER_AUTH_SECRET).toBe("injected");
   });

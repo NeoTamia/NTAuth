@@ -198,12 +198,17 @@ export async function materializeSecretFiles(
   const resolved = { ...environment };
   await Promise.all(
     names.map(async (name) => {
-      if (resolved[name]?.trim()) return;
       const path = resolved[`${name}_FILE`]?.trim();
-      if (!path) return;
-      const value = (await readFile(path, "utf8")).trimEnd();
-      if (!value) throw new Error(`Secret file for ${name} is empty`);
-      resolved[name] = value;
+      // _FILE takes precedence over plaintext: if both are set, the file wins.
+      // This prevents a stale plaintext env var from silently overriding a
+      // rotated secret file.
+      if (path) {
+        const value = (await readFile(path, "utf8")).trimEnd();
+        if (!value) throw new Error(`Secret file for ${name} is empty`);
+        resolved[name] = value;
+        return;
+      }
+      if (resolved[name]?.trim()) return;
     }),
   );
   return resolved;

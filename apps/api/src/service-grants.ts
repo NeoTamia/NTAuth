@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { Elysia } from "elysia";
 
 import {
@@ -64,7 +65,7 @@ export function createServiceGrantRoutes(options: {
   policyCache?: IamPermissionCache;
 }) {
   const actorFrom = async (request: Request) => {
-    const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+    const requestId = safeRequestId(request.headers.get("x-request-id"));
     const current = await options.auth.api.getSession({ headers: request.headers });
     return current
       ? { requestId, sessionId: current.session.id, userId: current.user.id }

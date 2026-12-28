@@ -21,9 +21,11 @@ export class InvalidMfaChallengeError extends Error {
 }
 
 export class MfaLockedError extends Error {
-  constructor() {
+  readonly lockedUntil: Date | undefined;
+  constructor(lockedUntil?: Date) {
     super("TOTP challenge is temporarily locked due to too many failed attempts");
     this.name = "MfaLockedError";
+    this.lockedUntil = lockedUntil;
   }
 }
 
@@ -233,11 +235,15 @@ export async function beginMfaEnrollment(
       `;
     }
 
+    // Store the new secret as PENDING — do not overwrite the existing verified
+    // factor until the new one is confirmed (F-05). This prevents an abandoned
+    // replacement from leaving the account with no verified MFA factor.
     await transaction`
-      insert into mfa_enrollments (user_id, encrypted_secret, verified_at, last_used_counter, updated_at)
-      values (${input.userId}, ${encrypted}, null, null, ${now.toISOString()})
-      on conflict (user_id) do update set encrypted_secret = excluded.encrypted_secret,
-        verified_at = null, last_used_counter = null, updated_at = excluded.updated_at
+      insert into mfa_enrollments (user_id, encrypted_secret, pending_encrypted_secret, verified_at, last_used_counter, updated_at)
+      values (${input.userId}, ${encrypted}, ${encrypted}, null, null, ${now.toISOString()})
+      on conflict (user_id) do update set
+        pending_encrypted_secret = excluded.pending_encrypted_secret,
+        updated_at = excluded.updated_at
     `;
     await transaction`
       update session set mfa_verified_until = null where user_id = ${input.userId}
@@ -272,18 +278,21 @@ export async function verifyMfaEnrollment(
     const [enrollment] = await transaction<
       {
         encryptedSecret: string;
+        pendingEncryptedSecret: string | null;
         failedAttempts: number;
         lockedUntil: Date | string | null;
         verifiedAt: Date | null;
       }[]
     >`
       select encrypted_secret as "encryptedSecret",
+             pending_encrypted_secret as "pendingEncryptedSecret",
              failed_attempts as "failedAttempts",
              locked_until as "lockedUntil",
              verified_at as "verifiedAt"
       from mfa_enrollments where user_id = ${input.userId} for update
     `;
-    if (!enrollment || enrollment.verifiedAt) {
+    // Must have a pending secret to verify (F-05: pending pattern)
+    if (!enrollment || !enrollment.pendingEncryptedSecret) {
       await transaction`
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, '{}'::jsonb)
@@ -298,11 +307,11 @@ export async function verifyMfaEnrollment(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
       `;
-      throw new MfaLockedError();
+      throw new MfaLockedError(lockedUntil);
     }
 
     const counter = await matchingCounter(
-      await decryptTotpSecret(enrollment.encryptedSecret, input.applicationSecret),
+      await decryptTotpSecret(enrollment.pendingEncryptedSecret, input.applicationSecret),
       input.code,
       now,
     );
@@ -322,12 +331,19 @@ export async function verifyMfaEnrollment(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid", failedAttempts: newFailedAttempts })}::jsonb)
       `;
-      if (shouldLock) throw new MfaLockedError();
+      if (shouldLock) throw new MfaLockedError(lockUntil ?? undefined);
       return false;
     }
-    // Success: reset failed attempts
+    // Success: swap pending secret into active, clear pending, set verified (F-05)
     await transaction`
-      update mfa_enrollments set verified_at = ${now.toISOString()}, last_used_counter = ${counter}, failed_attempts = 0, locked_until = null, updated_at = ${now.toISOString()}
+      update mfa_enrollments
+      set encrypted_secret = pending_encrypted_secret,
+          pending_encrypted_secret = null,
+          verified_at = ${now.toISOString()},
+          last_used_counter = ${counter},
+          failed_attempts = 0,
+          locked_until = null,
+          updated_at = ${now.toISOString()}
       where user_id = ${input.userId}
     `;
     const elevatedUntil = new Date(now.getTime() + MFA_ELEVATION_SECONDS * 1_000);
@@ -355,11 +371,11 @@ export async function enforcePlatformAdminMfa(
   },
   now = new Date(),
 ) {
-  const outcome = await connection.client.begin(async (transaction) => {
+  const result = await connection.client.begin(async (transaction) => {
     const [role] = await transaction<{ exists: boolean }[]>`
       select exists(select 1 from platform_role_assignments where user_id = ${input.userId} and role = 'platform_admin') as exists
     `;
-    if (!role?.exists) return "not_required" as const;
+    if (!role?.exists) return { outcome: "not_required" as const };
     const [enrollment] = await transaction<
       {
         encryptedSecret: string;
@@ -379,7 +395,7 @@ export async function enforcePlatformAdminMfa(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "enrollment_required" })}::jsonb)
       `;
-      return "enrollment_required" as const;
+      return { outcome: "enrollment_required" as const };
     }
 
     // Check session elevation FIRST (Opus finding 4): an already-elevated
@@ -389,12 +405,12 @@ export async function enforcePlatformAdminMfa(
       where id = ${input.sessionId} and user_id = ${input.userId} and expires_at > ${now.toISOString()}
       for update
     `;
-    if (!activeSession) return "invalid" as const;
+    if (!activeSession) return { outcome: "invalid" as const };
     const mfaVerifiedUntil = activeSession.mfaVerifiedUntil
       ? new Date(activeSession.mfaVerifiedUntil)
       : undefined;
     if (mfaVerifiedUntil && mfaVerifiedUntil > now) {
-      return "elevated" as const;
+      return { outcome: "elevated" as const };
     }
 
     // Check lockout AFTER elevation check (Opus finding 4)
@@ -404,12 +420,12 @@ export async function enforcePlatformAdminMfa(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
       `;
-      return "locked" as const;
+      return { outcome: "locked" as const, lockedUntil };
     }
 
     // Missing code is not a failed guess (Opus finding 3): return without
     // touching the counter so API clients that prompt on 403 don't lose strikes.
-    if (!input.code) return "code_required" as const;
+    if (!input.code) return { outcome: "code_required" as const };
 
     const counter = await matchingCounter(
       await decryptTotpSecret(enrollment.encryptedSecret, input.applicationSecret),
@@ -431,7 +447,9 @@ export async function enforcePlatformAdminMfa(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.challenge', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid", failedAttempts: newFailedAttempts })}::jsonb)
       `;
-      return shouldLock ? ("locked" as const) : ("invalid" as const);
+      return shouldLock
+        ? { outcome: "locked" as const, lockedUntil: lockUntil ?? undefined }
+        : { outcome: "invalid" as const };
     }
     // Success: reset failed attempts
     await transaction`
@@ -447,11 +465,12 @@ export async function enforcePlatformAdminMfa(
       insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
       values (${input.userId}, 'mfa.challenge', 'session', ${input.sessionId}, 'success', ${input.requestId}, ${JSON.stringify({ elevatedUntil: elevatedUntil.toISOString() })}::jsonb)
     `;
-    return "verified" as const;
+    return { outcome: "verified" as const };
   });
+  const { outcome, lockedUntil } = result;
   if (outcome === "enrollment_required") throw new MfaEnrollmentRequiredError();
   if (outcome === "invalid") throw new InvalidMfaChallengeError();
-  if (outcome === "locked") throw new MfaLockedError();
+  if (outcome === "locked") throw new MfaLockedError(lockedUntil);
   if (outcome === "code_required") throw new InvalidMfaChallengeError();
   return outcome;
 }

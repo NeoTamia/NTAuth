@@ -55,7 +55,7 @@ export async function listIamPolicies(
       await audit(transaction, {
         action: "iam.policy.list",
         actor,
-        organizationId: input.organizationId,
+        organizationId: null,
         outcome: "denied",
         service: input.service ?? "*",
       });
@@ -172,7 +172,7 @@ async function audit(
   input: {
     action: string;
     actor: Actor;
-    organizationId: string;
+    organizationId: string | null;
     outcome: "denied" | "success";
     policyId?: string;
     service: string;
@@ -214,7 +214,7 @@ export async function createIamPolicy(
         await audit(transaction, {
           action: "iam.policy.create",
           actor,
-          organizationId: input.organizationId,
+          organizationId: null,
           outcome: "denied",
           service: input.service,
         });
@@ -312,7 +312,7 @@ export async function createIamPolicyVersion(
       await audit(transaction, {
         action: "iam.policy.version.create",
         actor,
-        organizationId: policy.organizationId,
+        organizationId: null,
         outcome: "denied",
         policyId: policy.id,
         service: policy.service,
@@ -348,7 +348,7 @@ export async function rollbackIamPolicy(
       await audit(transaction, {
         action: "iam.policy.rollback",
         actor,
-        organizationId: policy.organizationId,
+        organizationId: null,
         outcome: "denied",
         policyId: policy.id,
         service: policy.service,
@@ -400,7 +400,7 @@ export async function setIamPolicyStatus(
       await audit(transaction, {
         action: "iam.policy.status.change",
         actor,
-        organizationId: policy.organizationId,
+        organizationId: null,
         outcome: "denied",
         policyId: policy.id,
         service: policy.service,

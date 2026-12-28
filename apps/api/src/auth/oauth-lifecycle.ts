@@ -65,6 +65,13 @@ export async function authenticateResourceAccessToken(
   try {
     const payload = await verifyLocalJwt(auth, request, token, NTSCOUT_AUDIENCE, issuer);
     if (!hasStrictAccessClaims(payload)) throw new Error("Invalid access-token claims");
+    // Check that the OAuth client (azp) is not disabled
+    const [client] = await database.db
+      .select({ disabled: oauthClients.disabled })
+      .from(oauthClients)
+      .where(eq(oauthClients.clientId, payload.azp as string))
+      .limit(1);
+    if (!client || client.disabled) throw new Error("OAuth client is disabled");
     const [activeSession] = await database.db
       .select({ id: session.id })
       .from(session)

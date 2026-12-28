@@ -56,7 +56,7 @@ describe("shared request rate limiter", () => {
     const limiter = createRequestRateLimiter({
       keySecret: "rate-limit-test-secret-32-characters",
       store: memory.store,
-      trustProxyHeaders: true,
+      trustedProxyCidrs: ["10.0.0.0/8"],
     });
     const response = await Array.from({ length: 11 }).reduce<Promise<Response | undefined>>(
       async (previous, _, index) => {
@@ -76,7 +76,7 @@ describe("shared request rate limiter", () => {
     const limiter = createRequestRateLimiter({
       keySecret: "rate-limit-test-secret-32-characters",
       store: memory.store,
-      trustProxyHeaders: true,
+      trustedProxyCidrs: ["10.0.0.0/8"],
     });
     await Array.from({ length: 8 }).reduce(async (previous) => {
       await previous;
@@ -95,7 +95,7 @@ describe("shared request rate limiter", () => {
     const limiter = createRequestRateLimiter({
       keySecret: "rate-limit-test-secret-32-characters",
       store: memory.store,
-      trustProxyHeaders: true,
+      trustedProxyCidrs: ["10.0.0.0/8"],
     });
     const failed = login("recovered@example.test");
     await limiter.check(failed);

@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { Elysia } from "elysia";
 
 import {
@@ -70,7 +71,7 @@ export function createEffectivePolicyRoutes(options: {
     try {
       if (!bearer) {
         await enforceRequestMfa(options.database, options.applicationSecret, request, {
-          requestId: request.headers.get("x-request-id") ?? crypto.randomUUID(),
+          requestId: safeRequestId(request.headers.get("x-request-id")),
           sessionId: current!.session.id,
           userId,
         });

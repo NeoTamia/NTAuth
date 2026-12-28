@@ -66,7 +66,7 @@ export function createRuntime(environment: ApiEnvironment) {
         },
         keySecret: environment.BETTER_AUTH_SECRET,
         store: createRedisRateLimitStore({ client: redis, connect: connectRedis }),
-        trustProxyHeaders: environment.TRUSTED_PROXY_CIDRS.length > 0,
+        trustedProxyCidrs: environment.TRUSTED_PROXY_CIDRS,
       })
     : undefined;
   const authHandler = createAuditedAuthHandler(auth, database);

@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { Elysia } from "elysia";
 
 import {
@@ -53,7 +54,7 @@ export function createIamAttachmentRoutes(options: {
   policyCache?: IamPermissionCache;
 }) {
   const actor = async (request: Request) => {
-    const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+    const requestId = safeRequestId(request.headers.get("x-request-id"));
     const current = await options.auth.api.getSession({ headers: request.headers });
     if (!current)
       return { response: problem(401, "authentication_required", "Authentication required") };

@@ -627,6 +627,7 @@ export const mfaEnrollments = pgTable(
       .primaryKey()
       .references(() => user.id, { onDelete: "cascade" }),
     encryptedSecret: text("encrypted_secret").notNull(),
+    pendingEncryptedSecret: text("pending_encrypted_secret"),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
     lastUsedCounter: bigint("last_used_counter", { mode: "number" }),
     failedAttempts: integer("failed_attempts").notNull().default(0),

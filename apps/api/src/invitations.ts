@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { hashPassword } from "better-auth/crypto";
 import { Elysia } from "elysia";
 
@@ -69,7 +70,7 @@ export function createInvitationRoutes(options: {
       }
     })
     .post("/", async ({ body, request }) => {
-      const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+      const requestId = safeRequestId(request.headers.get("x-request-id"));
       const actor = await actorFrom(options.auth, request.headers, requestId);
       if (!actor) return problem(401, "authentication_required", "Authentication required");
       try {
@@ -139,7 +140,7 @@ export function createInvitationRoutes(options: {
       }
     })
     .delete("/:id", async ({ params, request }) => {
-      const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+      const requestId = safeRequestId(request.headers.get("x-request-id"));
       const actor = await actorFrom(options.auth, request.headers, requestId);
       if (!actor) return problem(401, "authentication_required", "Authentication required");
       try {

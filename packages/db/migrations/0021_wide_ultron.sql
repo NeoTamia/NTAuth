@@ -1,0 +1,1 @@
+ALTER TABLE "mfa_enrollments" ADD COLUMN "pending_encrypted_secret" text;

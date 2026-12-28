@@ -3,6 +3,7 @@ import type { GrantType } from "@better-auth/oauth-provider";
 import { APIError } from "better-auth";
 import { and, eq } from "drizzle-orm";
 
+import { safeRequestId } from "../observability";
 import { currentOAuthOrganization } from "./oauth-organization";
 
 import {
@@ -154,7 +155,7 @@ export const createOAuthProviderPlugin = (options?: {
         await enforcePlatformAdminMfa(options.database, {
           applicationSecret: options.applicationSecret,
           code: headers.get("x-ntauth-totp") ?? undefined,
-          requestId: headers.get("x-request-id") ?? crypto.randomUUID(),
+          requestId: safeRequestId(headers.get("x-request-id")),
           sessionId: session.id,
           userId: session.userId,
         });

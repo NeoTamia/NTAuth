@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { Elysia } from "elysia";
 
 import {
@@ -113,7 +114,7 @@ export function createAuditEventRoutes(options: {
     if (!current)
       return { response: problem(401, "authentication_required", "Authentication required") };
     const actor = {
-      requestId: request.headers.get("x-request-id") ?? crypto.randomUUID(),
+      requestId: safeRequestId(request.headers.get("x-request-id")),
       sessionId: current.session.id,
       userId: current.user.id,
     };

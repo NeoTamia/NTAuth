@@ -1,9 +1,11 @@
+import { safeRequestId } from "./observability";
 import { desc, eq, notInArray, and } from "drizzle-orm";
 import { Elysia } from "elysia";
 
 import { auditEvents, jwks, platformRoleAssignments, type DatabaseConnection } from "@neotamia/db";
 
 import type { createAuth } from "./auth/auth";
+import { SIGNING_KEY_GRACE_SECONDS } from "./auth/signing-key-policy";
 import { enforceRequestMfa, mfaProblem } from "./mfa";
 
 type Auth = ReturnType<typeof createAuth>;
@@ -23,7 +25,7 @@ export function createSigningKeyRoutes(options: {
   return new Elysia({ prefix: "/api/v1/oauth/signing-keys" }).post(
     "/rotate",
     async ({ body, request }) => {
-      const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+      const requestId = safeRequestId(request.headers.get("x-request-id"));
       const current = await options.auth.api.getSession({ headers: request.headers });
       if (!current) return problem(401, "authentication_required", "Authentication required");
 
@@ -71,13 +73,12 @@ export function createSigningKeyRoutes(options: {
       const [previous] = existingKeys;
       if (!previous) return problem(409, "signing_key_missing", "No signing key to rotate");
 
-      const expiredAt = new Date();
-      await options.database.db
-        .update(jwks)
-        .set({ expiresAt: expiredAt })
-        .where(eq(jwks.id, previous.id));
+      // F-10: Create the new key FIRST, then expire the old one. This way there
+      // is always at least one valid signing key — no window where all keys are
+      // expired. If signJWT fails, the old key is untouched.
+      const issuedAt = Math.floor(Date.now() / 1000);
+      let next: typeof jwks.$inferSelect | undefined;
       try {
-        const issuedAt = Math.floor(expiredAt.getTime() / 1000);
         await options.auth.api.signJWT({
           body: {
             payload: {
@@ -88,7 +89,7 @@ export function createSigningKeyRoutes(options: {
             },
           },
         });
-        const [next] = await options.database.db
+        [next] = await options.database.db
           .select()
           .from(jwks)
           .where(
@@ -100,21 +101,7 @@ export function createSigningKeyRoutes(options: {
           .orderBy(desc(jwks.createdAt))
           .limit(1);
         if (!next) throw new Error("Signing key generation failed");
-        await options.database.db.insert(auditEvents).values({
-          action: "oauth.signing-key.rotate",
-          actorUserId: current.user.id,
-          metadata: { mode: "emergency", nextKid: next.id, previousKid: previous.id },
-          outcome: "success",
-          requestId,
-          resourceId: next.id,
-          resourceType: "oauth_signing_key",
-        });
-        return Response.json({ currentKid: next.id, previousKid: previous.id });
       } catch {
-        await options.database.db
-          .update(jwks)
-          .set({ expiresAt: previous.expiresAt })
-          .where(eq(jwks.id, previous.id));
         await options.database.db.insert(auditEvents).values({
           action: "oauth.signing-key.rotate",
           actorUserId: current.user.id,
@@ -126,6 +113,25 @@ export function createSigningKeyRoutes(options: {
         });
         return problem(500, "signing_key_rotation_failed", "Signing-key rotation failed");
       }
+
+      // New key exists — now expire the old one. The grace period keeps it
+      // trusted briefly for clock-skew tolerance.
+      const expiredAt = new Date(Date.now() + SIGNING_KEY_GRACE_SECONDS * 1_000);
+      await options.database.db
+        .update(jwks)
+        .set({ expiresAt: expiredAt })
+        .where(eq(jwks.id, previous.id));
+
+      await options.database.db.insert(auditEvents).values({
+        action: "oauth.signing-key.rotate",
+        actorUserId: current.user.id,
+        metadata: { mode: "emergency", nextKid: next.id, previousKid: previous.id },
+        outcome: "success",
+        requestId,
+        resourceId: next.id,
+        resourceType: "oauth_signing_key",
+      });
+      return Response.json({ currentKid: next.id, previousKid: previous.id });
     },
   );
 }

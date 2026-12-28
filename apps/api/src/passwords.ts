@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { Elysia } from "elysia";
 
@@ -78,7 +79,7 @@ export function createPasswordRoutes(options: {
             verify: verifyPassword,
           },
           {
-            requestId: request.headers.get("x-request-id") ?? crypto.randomUUID(),
+            requestId: safeRequestId(request.headers.get("x-request-id")),
             userId: current.user.id,
           },
         );

@@ -82,7 +82,7 @@ async function audit(
     attachmentId?: string;
     groupId?: string;
     idempotent?: boolean;
-    organizationId: string;
+    organizationId: string | null;
     outcome: "denied" | "success";
     policyId?: string;
     principalId?: string;
@@ -140,7 +140,7 @@ export async function createIamGroup(
         await audit(transaction, {
           action: "iam.group.create",
           actor,
-          organizationId: input.organizationId,
+          organizationId: null,
           outcome: "denied",
         });
         return { kind: "denied" as const };
@@ -207,7 +207,7 @@ export async function addIamGroupMember(
           action: "iam.group.member.add",
           actor,
           groupId: group.id,
-          organizationId: group.organizationId,
+          organizationId: null,
           outcome: "denied",
           principalId: input.userId,
           principalType: "user",
@@ -287,7 +287,7 @@ export async function attachIamPolicy(
         await audit(transaction, {
           action: "iam.policy.attach",
           actor,
-          organizationId: policy.organizationId,
+          organizationId: null,
           outcome: "denied",
           policyId: policy.id,
           principalId: input.principalId,
@@ -346,7 +346,7 @@ export async function detachIamPolicy(
         action: "iam.policy.detach",
         actor,
         attachmentId,
-        organizationId: current.policy.organizationId,
+        organizationId: null,
         outcome: "denied",
         policyId: current.policy.id,
         principalId: current.attachment.principalId,

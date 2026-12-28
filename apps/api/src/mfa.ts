@@ -1,3 +1,4 @@
+import { safeRequestId } from "./observability";
 import { verifyPassword } from "better-auth/crypto";
 import { and, eq } from "drizzle-orm";
 import { Elysia } from "elysia";
@@ -48,7 +49,10 @@ export function mfaProblem(error: unknown) {
       }),
       { headers: { "content-type": "application/problem+json" }, status: 403 },
     );
-  if (error instanceof MfaLockedError)
+  if (error instanceof MfaLockedError) {
+    const retryAfter = error.lockedUntil
+      ? Math.max(1, Math.ceil((error.lockedUntil.getTime() - Date.now()) / 1_000))
+      : 900;
     return new Response(
       JSON.stringify({
         code: "mfa_locked",
@@ -57,10 +61,11 @@ export function mfaProblem(error: unknown) {
         type: "urn:ntauth:error:mfa_locked",
       }),
       {
-        headers: { "content-type": "application/problem+json", "retry-after": "900" },
+        headers: { "content-type": "application/problem+json", "retry-after": String(retryAfter) },
         status: 429,
       },
     );
+  }
   return undefined;
 }
 
@@ -171,7 +176,7 @@ export function createMfaRoutes(options: {
         await verifyMfaEnrollment(options.database, {
           applicationSecret: options.applicationSecret,
           code: input.code,
-          requestId: request.headers.get("x-request-id") ?? crypto.randomUUID(),
+          requestId: safeRequestId(request.headers.get("x-request-id")),
           sessionId: current.session.id,
           userId: current.user.id,
         });

@@ -240,9 +240,69 @@ function unavailableProblem() {
   );
 }
 
-function clientAddress(request: Request, trustProxyHeaders: boolean) {
-  if (!trustProxyHeaders) return "direct";
-  // Walk XFF chain from the RIGHT (most recent proxy append) to find the first untrusted hop.
+function ipToBigInt(ip: string): bigint | null {
+  // IPv4
+  const v4 = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    if (parts.some((p) => p > 255)) return null;
+    return (
+      (BigInt(parts[0]!) << 24n) |
+      (BigInt(parts[1]!) << 16n) |
+      (BigInt(parts[2]!) << 8n) |
+      BigInt(parts[3]!)
+    );
+  }
+  // IPv6 (simplified: handle full and compressed forms)
+  if (ip.includes(":")) {
+    let normalized = ip.toLowerCase();
+    // Handle :: compression
+    const doubleColon = normalized.indexOf("::");
+    if (doubleColon !== -1) {
+      const left = normalized.slice(0, doubleColon).split(":").filter(Boolean);
+      const right = normalized
+        .slice(doubleColon + 2)
+        .split(":")
+        .filter(Boolean);
+      const missing = 8 - left.length - right.length;
+      if (missing < 0) return null;
+      normalized = [...left, ...Array(missing).fill("0"), ...right].join(":");
+    }
+    const groups = normalized.split(":");
+    if (groups.length !== 8) return null;
+    let result = 0n;
+    for (const group of groups) {
+      const value = Number.parseInt(group || "0", 16);
+      if (Number.isNaN(value) || value > 0xffff) return null;
+      result = (result << 16n) | BigInt(value);
+    }
+    return result;
+  }
+  return null;
+}
+
+function cidrMatches(ip: string, cidr: string): boolean {
+  const [network, prefixLen] = cidr.split("/");
+  if (!network) return false;
+  const ipValue = ipToBigInt(ip);
+  const networkValue = ipToBigInt(network);
+  if (ipValue === null || networkValue === null) return false;
+  const isIpv6 = ip.includes(":");
+  const bits = isIpv6 ? 128n : 32n;
+  const prefix = BigInt(prefixLen ?? (isIpv6 ? 128 : 32));
+  if (prefix > bits) return false;
+  const shift = bits - prefix;
+  return ipValue >> shift === networkValue >> shift;
+}
+
+function isTrustedProxy(ip: string, trustedCidrs: readonly string[]): boolean {
+  return trustedCidrs.some((cidr) => cidrMatches(ip, cidr));
+}
+
+function clientAddress(request: Request, trustedCidrs: readonly string[]) {
+  if (trustedCidrs.length === 0) return "direct";
+  // Walk XFF chain from the RIGHT (most recent proxy append) to find the
+  // first untrusted hop. Skip entries that match trusted proxy CIDRs (M6).
   // The leftmost entry is client-controlled and must not be trusted blindly.
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {
@@ -250,9 +310,16 @@ function clientAddress(request: Request, trustProxyHeaders: boolean) {
       .split(",")
       .map((h) => h.trim())
       .filter(Boolean);
-    // Take the rightmost entry (added by the closest trusted proxy)
-    const value = hops[hops.length - 1];
-    if (value && /^[0-9a-f:.]{2,45}$/i.test(value)) return value.toLowerCase();
+    // Walk from right to left, skipping trusted proxies
+    for (let i = hops.length - 1; i >= 0; i--) {
+      const value = hops[i];
+      if (!value || !/^[0-9a-f:.]{2,45}$/i.test(value)) continue;
+      const normalized = value.toLowerCase();
+      if (!isTrustedProxy(normalized, trustedCidrs)) return normalized;
+    }
+    // All hops are trusted proxies — the client is the leftmost entry
+    const leftmost = hops[0];
+    if (leftmost && /^[0-9a-f:.]{2,45}$/i.test(leftmost)) return leftmost.toLowerCase();
   }
   const real = request.headers.get("x-real-ip")?.trim();
   if (real && /^[0-9a-f:.]{2,45}$/i.test(real)) return real.toLowerCase();
@@ -302,7 +369,7 @@ export function createRequestRateLimiter(options: {
   configuration?: RateLimitConfiguration;
   keySecret: string;
   store: RateLimitStore;
-  trustProxyHeaders: boolean;
+  trustedProxyCidrs: readonly string[];
 }) {
   const scopes = new WeakMap<Request, RequestScope>();
   const configuredRules = rules(options.configuration ?? DEFAULT_RATE_LIMIT_CONFIGURATION);
@@ -321,7 +388,7 @@ export function createRequestRateLimiter(options: {
         ? subjectValue.trim().toLowerCase()
         : "unknown";
     const [ipHash, subjectHash] = await Promise.all([
-      keyedHash(options.keySecret, clientAddress(request, options.trustProxyHeaders)),
+      keyedHash(options.keySecret, clientAddress(request, options.trustedProxyCidrs)),
       keyedHash(options.keySecret, normalizedSubject),
     ]);
     const prefix = `ntauth:rate-limit:${rule.id}`;

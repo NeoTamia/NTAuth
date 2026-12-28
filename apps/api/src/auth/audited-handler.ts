@@ -1,5 +1,5 @@
 import { auditEvents, type DatabaseConnection } from "@neotamia/db";
-
+import { safeRequestId } from "../observability";
 import type { createAuth } from "./auth";
 import {
   enforceIntrospectionState,
@@ -73,7 +73,7 @@ export function createAuditedAuthHandler(auth: Auth, database: DatabaseConnectio
         : response;
     }
 
-    const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+    const requestId = safeRequestId(request.headers.get("x-request-id"));
     const current = await auth.api.getSession({ headers: request.headers });
     let tokenBody: URLSearchParams | undefined;
     let storedGrant: Awaited<ReturnType<typeof resolveStoredGrantContext>> | undefined;
