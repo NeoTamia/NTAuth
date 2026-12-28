@@ -26,7 +26,9 @@ async function sha256(value: string) {
 }
 
 function localReturnPath(value: string) {
-  return value.startsWith("/") && !value.startsWith("//") ? value : "/";
+  // F-09: reject backslash — browsers normalize /\attacker.example to
+  // //attacker.example (protocol-relative off-site redirect).
+  return value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : "/";
 }
 
 export async function createAuthorizationRequest(options: {

@@ -277,7 +277,11 @@ export async function verifyMfaEnrollment(
   },
   now = new Date(),
 ) {
-  const result = await connection.client.begin(async (transaction) => {
+  // F-03: return a discriminated outcome from the transaction callback and
+  // throw AFTER commit. Throwing inside client.begin rolls back the
+  // failed_attempts/locked_until update and the audit insert (postgres.js
+  // rolls back on any throw from the callback).
+  const outcome = await connection.client.begin(async (transaction) => {
     const [enrollment] = await transaction<
       {
         encryptedSecret: string;
@@ -300,7 +304,7 @@ export async function verifyMfaEnrollment(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, '{}'::jsonb)
       `;
-      return false;
+      return { kind: "invalid" as const };
     }
 
     // Check lockout (Opus finding 6)
@@ -310,7 +314,7 @@ export async function verifyMfaEnrollment(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
       `;
-      throw new MfaLockedError(lockedUntil);
+      return { kind: "locked" as const, lockedUntil };
     }
 
     const counter = await matchingCounter(
@@ -334,8 +338,8 @@ export async function verifyMfaEnrollment(
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
         values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid", failedAttempts: newFailedAttempts })}::jsonb)
       `;
-      if (shouldLock) throw new MfaLockedError(lockUntil ?? undefined);
-      return false;
+      if (shouldLock) return { kind: "locked" as const, lockedUntil: lockUntil ?? undefined };
+      return { kind: "invalid" as const };
     }
     // Success: swap pending secret into active, clear pending, set verified (F-05)
     await transaction`
@@ -358,9 +362,12 @@ export async function verifyMfaEnrollment(
       insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
       values (${input.userId}, 'mfa.enrollment.verify', 'user', ${input.userId}, 'success', ${input.requestId}, '{}'::jsonb)
     `;
-    return true;
+    return { kind: "verified" as const };
   });
-  if (!result) throw new InvalidMfaChallengeError();
+
+  // Throw AFTER the transaction commits so the counter update and audit row persist.
+  if (outcome.kind === "locked") throw new MfaLockedError(outcome.lockedUntil);
+  if (outcome.kind === "invalid") throw new InvalidMfaChallengeError();
 }
 
 export async function enforcePlatformAdminMfa(

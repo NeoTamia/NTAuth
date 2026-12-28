@@ -73,10 +73,18 @@ export function createSigningKeyRoutes(options: {
       const [previous] = existingKeys;
       if (!previous) return problem(409, "signing_key_missing", "No signing key to rotate");
 
-      // F-10: Create the new key FIRST, then expire the old one. This way there
-      // is always at least one valid signing key — no window where all keys are
-      // expired. If signJWT fails, the old key is untouched.
-      const issuedAt = Math.floor(Date.now() / 1000);
+      // F-01/F-10: Expire the old key FIRST so signJWT mints a new one
+      // (better-auth 1.6.26 reuses any live key). Then confirm the new key
+      // exists, and only THEN restore the grace period on the old key.
+      // If signJWT fails, the old key stays expired (fail-closed) rather than
+      // leaving both keys valid (fail-open).
+      const now = new Date();
+      await options.database.db
+        .update(jwks)
+        .set({ expiresAt: now })
+        .where(eq(jwks.id, previous.id));
+
+      const issuedAt = Math.floor(now.getTime() / 1000);
       let next: typeof jwks.$inferSelect | undefined;
       try {
         await options.auth.api.signJWT({
@@ -102,6 +110,8 @@ export function createSigningKeyRoutes(options: {
           .limit(1);
         if (!next) throw new Error("Signing key generation failed");
       } catch {
+        // Old key stays expired — fail closed. A compromised key must not
+        // remain valid just because rotation failed.
         await options.database.db.insert(auditEvents).values({
           action: "oauth.signing-key.rotate",
           actorUserId: current.user.id,
@@ -114,12 +124,12 @@ export function createSigningKeyRoutes(options: {
         return problem(500, "signing_key_rotation_failed", "Signing-key rotation failed");
       }
 
-      // New key exists — now expire the old one. The grace period keeps it
-      // trusted briefly for clock-skew tolerance.
-      const expiredAt = new Date(Date.now() + SIGNING_KEY_GRACE_SECONDS * 1_000);
+      // New key confirmed — restore grace period on the old key for clock-skew
+      // tolerance. F-11: grace must exceed the access-token lifetime.
+      const graceExpiresAt = new Date(Date.now() + SIGNING_KEY_GRACE_SECONDS * 1_000);
       await options.database.db
         .update(jwks)
-        .set({ expiresAt: expiredAt })
+        .set({ expiresAt: graceExpiresAt })
         .where(eq(jwks.id, previous.id));
 
       await options.database.db.insert(auditEvents).values({

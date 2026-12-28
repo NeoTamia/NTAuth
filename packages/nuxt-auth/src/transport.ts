@@ -12,7 +12,9 @@ export interface NTAuthTransport {
 export type NTAuthFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 function localReturnPath(value: string) {
-  return value.startsWith("/") && !value.startsWith("//") ? value : "/";
+  // F-09: reject backslash — browsers normalize /\attacker.example to
+  // //attacker.example (protocol-relative off-site redirect).
+  return value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : "/";
 }
 
 async function responseBody<T>(response: Response): Promise<T> {

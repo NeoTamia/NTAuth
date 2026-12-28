@@ -107,7 +107,10 @@ function hasStrictAccessClaims(payload: JWTPayload) {
     payload.azp === NTSCOUT_SERVICE &&
     typeof payload.sid === "string" &&
     typeof payload.jti === "string" &&
-    uuidPattern.test(payload.jti) &&
+    payload.jti.length > 0 &&
+    // F-10: do NOT assert UUID format on jti — the authorization server chooses
+    // the format. better-auth 1.7.x reserves jti and stamps its own non-UUID
+    // value, which would reject every token after an upgrade.
     typeof payload.organization_id === "string" &&
     uuidPattern.test(payload.organization_id) &&
     payload.service === NTSCOUT_SERVICE &&

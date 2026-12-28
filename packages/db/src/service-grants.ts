@@ -140,6 +140,12 @@ export async function hasActiveServiceGrant(
       organizations,
       and(eq(organizations.id, serviceGrants.organizationId), eq(organizations.status, "active")),
     )
+    // F-05: also check that the service itself is active — disabling a service
+    // must stop token issuance and refresh, not just hide it from the catalog.
+    .innerJoin(
+      services,
+      and(eq(services.key, serviceGrants.service), eq(services.status, "active")),
+    )
     .where(
       and(
         eq(serviceGrants.organizationId, input.organizationId),
