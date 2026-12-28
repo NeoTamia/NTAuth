@@ -4,7 +4,12 @@ import { createApp } from "./app";
 import { createRuntime } from "./runtime";
 
 const environment = parseApiEnvironment(
-  await materializeSecretFiles(process.env, ["BETTER_AUTH_SECRET", "DATABASE_URL", "REDIS_URL"]),
+  await materializeSecretFiles(process.env, [
+    "BETTER_AUTH_SECRET",
+    "DATABASE_URL",
+    "METRICS_TOKEN",
+    "REDIS_URL",
+  ]),
 );
 const runtime = createRuntime(environment);
 const app = createApp({
@@ -19,6 +24,7 @@ const app = createApp({
   iamCatalogRoutes: runtime.iamCatalogRoutes,
   iamPolicyRoutes: runtime.iamPolicyRoutes,
   mfaRoutes: runtime.mfaRoutes,
+  metricsToken: environment.METRICS_TOKEN,
   organizationRoutes: runtime.organizationRoutes,
   observability: runtime.observability,
   passwordRoutes: runtime.passwordRoutes,

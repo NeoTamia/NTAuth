@@ -49,6 +49,7 @@ export const createApp = (
     iamCatalogRoutes?: ReturnType<typeof createIamCatalogRoutes>;
     iamPolicyRoutes?: ReturnType<typeof createIamPolicyRoutes>;
     mfaRoutes?: ReturnType<typeof createMfaRoutes>;
+    metricsToken?: string;
     organizationRoutes?: ReturnType<typeof createOrganizationRoutes>;
     observability?: ApiObservability;
     passwordRoutes?: ReturnType<typeof createPasswordRoutes>;
@@ -126,13 +127,21 @@ export const createApp = (
       }),
     )
     .get("/health", () => ({ status: "ok" }))
-    .get(
-      "/metrics",
-      () =>
-        new Response(options.observability?.renderMetrics() ?? "", {
-          headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
-        }),
-    )
+    .get("/metrics", ({ request, set }) => {
+      // M-1: metrics endpoint exposes operational metadata. When METRICS_TOKEN
+      // is configured, require a bearer token. Otherwise leave open (current
+      // behavior) — operators should network-filter the API port in that case.
+      if (options.metricsToken) {
+        const auth = request.headers.get("authorization");
+        if (auth !== `Bearer ${options.metricsToken}`) {
+          set.status = 401;
+          return { error: "unauthorized" };
+        }
+      }
+      return new Response(options.observability?.renderMetrics() ?? "", {
+        headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
+      });
+    })
     .get("/ready", async ({ set }) => {
       const checks = options.readiness ?? { postgres: available, redis: available };
       const [postgres, redis] = await Promise.allSettled([checks.postgres(), checks.redis()]);

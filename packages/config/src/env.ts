@@ -103,6 +103,7 @@ const apiEnvironmentSchema = sharedEnvironmentSchema.extend({
   RATE_LIMIT_RECOVERY_MAX: z.coerce.number().int().min(1).max(10_000).default(5),
   RATE_LIMIT_RECOVERY_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(300),
   TRUSTED_PROXY_CIDRS: trustedProxyCidrs,
+  METRICS_TOKEN: optionalString,
 });
 
 const workerEnvironmentSchema = sharedEnvironmentSchema.extend({
