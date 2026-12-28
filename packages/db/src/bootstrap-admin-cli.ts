@@ -97,11 +97,21 @@ try {
     name: environment.NTAUTH_BOOTSTRAP_ADMIN_NAME,
     password: environment.NTAUTH_BOOTSTRAP_ADMIN_PASSWORD,
   });
-  console.log(
-    result.created
-      ? `Platform administrator created: ${environment.NTAUTH_BOOTSTRAP_ADMIN_EMAIL}`
-      : `Platform administrator already provisioned: ${environment.NTAUTH_BOOTSTRAP_ADMIN_EMAIL}`,
-  );
+  // L-1: do not log the administrator email in production — it leaks PII to
+  // logs that may be shipped to third-party aggregators.
+  if (production) {
+    console.log(
+      result.created
+        ? "Platform administrator created"
+        : "Platform administrator already provisioned",
+    );
+  } else {
+    console.log(
+      result.created
+        ? `Platform administrator created: ${environment.NTAUTH_BOOTSTRAP_ADMIN_EMAIL}`
+        : `Platform administrator already provisioned: ${environment.NTAUTH_BOOTSTRAP_ADMIN_EMAIL}`,
+    );
+  }
   if (!production && process.stdout.isTTY) {
     outro(result.created ? "Administrator created" : "Administrator already exists");
   }

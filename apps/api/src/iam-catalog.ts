@@ -75,141 +75,146 @@ export function createIamCatalogRoutes(options: {
     }
   };
 
-  return new Elysia()
-    .get("/api/v1/services", async ({ request }) => {
-      const access = await actor(request);
-      if (access.response) return access.response;
-      return await listAvailableServices(options.database);
-    })
-    .post("/api/v1/services", async ({ body, request }) => {
-      const access = await actor(request);
-      if (access.response) return access.response;
-      const input = bodyObject(body);
-      if (
-        typeof input?.key !== "string" ||
-        !/^[a-z][a-z0-9-]{0,62}$/.test(input.key) ||
-        typeof input.name !== "string" ||
-        input.name.trim().length === 0 ||
-        input.name.length > 160 ||
-        typeof input.ownerUserId !== "string"
-      ) {
-        return problem(400, "invalid_request", "Invalid service request");
-      }
-      try {
-        return Response.json(
-          await createService(
-            options.database,
-            { key: input.key, name: input.name.trim(), ownerUserId: input.ownerUserId },
-            access.actor!,
-          ),
-          { status: 201 },
-        );
-      } catch (error) {
-        return catalogueProblem(error);
-      }
-    })
-    .patch("/api/v1/services/:key", async ({ body, params, request }) => {
-      const access = await actor(request);
-      if (access.response) return access.response;
-      const input = bodyObject(body);
-      if (
-        !SERVICE_KEY_PATTERN.test(params.key) ||
-        (input?.name !== undefined &&
-          (typeof input.name !== "string" ||
-            input.name.trim().length === 0 ||
-            input.name.length > 160)) ||
-        (input?.ownerUserId !== undefined &&
-          (typeof input.ownerUserId !== "string" || !UUID_PATTERN.test(input.ownerUserId))) ||
-        (input?.status !== undefined && !["active", "inactive"].includes(String(input.status)))
-      ) {
-        return problem(400, "invalid_request", "Invalid service update");
-      }
-      try {
-        return await updateService(
-          options.database,
-          {
-            key: params.key,
-            name: input?.name as string | undefined,
-            ownerUserId: input?.ownerUserId as string | undefined,
-            status: input?.status as ServiceStatus | undefined,
-          },
-          access.actor!,
-        );
-      } catch (error) {
-        return catalogueProblem(error);
-      }
-    })
-    .get("/api/v1/iam/catalog", async ({ request }) => {
-      const access = await actor(request);
-      if (access.response) return access.response;
-      try {
-        return await listIamCatalogueAdministration(options.database, access.actor!);
-      } catch (error) {
-        return catalogueProblem(error);
-      }
-    })
-    .post("/api/v1/iam/catalog", async ({ body, request }) => {
-      const access = await actor(request);
-      if (access.response) return access.response;
-      const input = bodyObject(body);
-      if (
-        typeof input?.service !== "string" ||
-        typeof input.identifier !== "string" ||
-        !["action", "resource"].includes(String(input.kind)) ||
-        (input.description !== undefined &&
-          (typeof input.description !== "string" || input.description.length > 500))
-      ) {
-        return problem(400, "invalid_request", "Invalid catalogue entry request");
-      }
-      try {
-        return Response.json(
-          await createIamCatalogEntry(
+  return (
+    new Elysia()
+      .get("/api/v1/services", async ({ request }) => {
+        const access = await actor(request);
+        if (access.response) return access.response;
+        return await listAvailableServices(options.database);
+      })
+      .post("/api/v1/services", async ({ body, request }) => {
+        const access = await actor(request);
+        if (access.response) return access.response;
+        const input = bodyObject(body);
+        if (
+          typeof input?.key !== "string" ||
+          !/^[a-z][a-z0-9-]{0,62}$/.test(input.key) ||
+          typeof input.name !== "string" ||
+          input.name.trim().length === 0 ||
+          input.name.length > 160 ||
+          typeof input.ownerUserId !== "string"
+        ) {
+          return problem(400, "invalid_request", "Invalid service request");
+        }
+        try {
+          return Response.json(
+            await createService(
+              options.database,
+              { key: input.key, name: input.name.trim(), ownerUserId: input.ownerUserId },
+              access.actor!,
+            ),
+            { status: 201 },
+          );
+        } catch (error) {
+          return catalogueProblem(error);
+        }
+      })
+      .patch("/api/v1/services/:key", async ({ body, params, request }) => {
+        const access = await actor(request);
+        if (access.response) return access.response;
+        const input = bodyObject(body);
+        if (
+          !SERVICE_KEY_PATTERN.test(params.key) ||
+          (input?.name !== undefined &&
+            (typeof input.name !== "string" ||
+              input.name.trim().length === 0 ||
+              input.name.length > 160)) ||
+          (input?.ownerUserId !== undefined &&
+            (typeof input.ownerUserId !== "string" || !UUID_PATTERN.test(input.ownerUserId))) ||
+          (input?.status !== undefined && !["active", "inactive"].includes(String(input.status)))
+        ) {
+          return problem(400, "invalid_request", "Invalid service update");
+        }
+        try {
+          return await updateService(
             options.database,
             {
-              description: input.description as string | undefined,
-              identifier: input.identifier,
-              kind: input.kind as IamCatalogKind,
-              service: input.service,
+              key: params.key,
+              name: input?.name as string | undefined,
+              ownerUserId: input?.ownerUserId as string | undefined,
+              status: input?.status as ServiceStatus | undefined,
             },
             access.actor!,
-          ),
-          { status: 201 },
-        );
-      } catch (error) {
-        return catalogueProblem(error);
-      }
-    })
-    .patch("/api/v1/iam/catalog/:id", async ({ body, params, request }) => {
-      const access = await actor(request);
-      if (access.response) return access.response;
-      if (!UUID_PATTERN.test(params.id))
-        return problem(400, "invalid_request", "Invalid catalogue entry ID");
-      const input = bodyObject(body);
-      if (!input || !["active", "inactive"].includes(String(input.status))) {
-        return problem(400, "invalid_request", "Invalid catalogue entry status");
-      }
-      try {
-        return await setIamCatalogEntryStatus(
-          options.database,
-          { entryId: params.id, status: input.status as ServiceStatus },
-          access.actor!,
-        );
-      } catch (error) {
-        return catalogueProblem(error);
-      }
-    })
-    .get("/api/v1/iam/catalog/:service", async ({ params }) => {
-      if (!SERVICE_KEY_PATTERN.test(params.service))
-        return problem(400, "invalid_request", "Invalid service key");
-      try {
-        const catalogue = await getServiceCatalogue(options.database, params.service);
-        return {
-          actions: catalogue.actions.map(publicCatalogueEntry),
-          resources: catalogue.resources.map(publicCatalogueEntry),
-          service: { key: catalogue.service.key, name: catalogue.service.name },
-        };
-      } catch (error) {
-        return catalogueProblem(error);
-      }
-    });
+          );
+        } catch (error) {
+          return catalogueProblem(error);
+        }
+      })
+      .get("/api/v1/iam/catalog", async ({ request }) => {
+        const access = await actor(request);
+        if (access.response) return access.response;
+        try {
+          return await listIamCatalogueAdministration(options.database, access.actor!);
+        } catch (error) {
+          return catalogueProblem(error);
+        }
+      })
+      .post("/api/v1/iam/catalog", async ({ body, request }) => {
+        const access = await actor(request);
+        if (access.response) return access.response;
+        const input = bodyObject(body);
+        if (
+          typeof input?.service !== "string" ||
+          typeof input.identifier !== "string" ||
+          !["action", "resource"].includes(String(input.kind)) ||
+          (input.description !== undefined &&
+            (typeof input.description !== "string" || input.description.length > 500))
+        ) {
+          return problem(400, "invalid_request", "Invalid catalogue entry request");
+        }
+        try {
+          return Response.json(
+            await createIamCatalogEntry(
+              options.database,
+              {
+                description: input.description as string | undefined,
+                identifier: input.identifier,
+                kind: input.kind as IamCatalogKind,
+                service: input.service,
+              },
+              access.actor!,
+            ),
+            { status: 201 },
+          );
+        } catch (error) {
+          return catalogueProblem(error);
+        }
+      })
+      .patch("/api/v1/iam/catalog/:id", async ({ body, params, request }) => {
+        const access = await actor(request);
+        if (access.response) return access.response;
+        if (!UUID_PATTERN.test(params.id))
+          return problem(400, "invalid_request", "Invalid catalogue entry ID");
+        const input = bodyObject(body);
+        if (!input || !["active", "inactive"].includes(String(input.status))) {
+          return problem(400, "invalid_request", "Invalid catalogue entry status");
+        }
+        try {
+          return await setIamCatalogEntryStatus(
+            options.database,
+            { entryId: params.id, status: input.status as ServiceStatus },
+            access.actor!,
+          );
+        } catch (error) {
+          return catalogueProblem(error);
+        }
+      })
+      // L-2: intentionally public discovery endpoint (like OIDC .well-known).
+      // Exposes only action/resource names for a service — no secrets, no PII.
+      // Service keys are validated against the pattern above.
+      .get("/api/v1/iam/catalog/:service", async ({ params }) => {
+        if (!SERVICE_KEY_PATTERN.test(params.service))
+          return problem(400, "invalid_request", "Invalid service key");
+        try {
+          const catalogue = await getServiceCatalogue(options.database, params.service);
+          return {
+            actions: catalogue.actions.map(publicCatalogueEntry),
+            resources: catalogue.resources.map(publicCatalogueEntry),
+            service: { key: catalogue.service.key, name: catalogue.service.name },
+          };
+        } catch (error) {
+          return catalogueProblem(error);
+        }
+      })
+  );
 }

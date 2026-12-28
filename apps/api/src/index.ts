@@ -11,7 +11,7 @@ const environment = parseApiEnvironment(
     "REDIS_URL",
   ]),
 );
-const runtime = createRuntime(environment);
+const runtime = await createRuntime(environment);
 const app = createApp({
   auditEventRoutes: runtime.auditEventRoutes,
   authHandler: runtime.authHandler,

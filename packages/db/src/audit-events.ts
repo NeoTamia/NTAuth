@@ -50,6 +50,7 @@ const IAM_METADATA_KEYS = new Set([
   "principalId",
   "principalType",
   "service",
+  "targetOrganizationId",
   "targetUserId",
   "version",
 ]);
@@ -197,7 +198,16 @@ export async function listIamAuditEvents(
     .where(
       and(
         input.organizationId
-          ? eq(auditEvents.organizationId, input.organizationId)
+          ? or(
+              eq(auditEvents.organizationId, input.organizationId),
+              // F-07: also include denied rows where this org was the target
+              // (org_id=null, target in metadata) so the targeted tenant can
+              // see probes against itself.
+              and(
+                isNull(auditEvents.organizationId),
+                sql`${auditEvents.metadata}->>'targetOrganizationId' = ${input.organizationId}`,
+              ),
+            )
           : isNull(auditEvents.organizationId),
         gte(auditEvents.createdAt, retentionCutoff(now)),
         or(

@@ -58,6 +58,7 @@ export async function listIamPolicies(
         organizationId: null,
         outcome: "denied",
         service: input.service ? await resolveAuditService(transaction, input.service) : "*",
+        targetOrganizationId: input.organizationId,
       });
       return { kind: "denied" as const };
     }
@@ -176,13 +177,18 @@ async function audit(
     outcome: "denied" | "success";
     policyId?: string;
     service: string;
+    targetOrganizationId?: string;
     version?: number;
   },
 ) {
   await transaction.insert(auditEvents).values({
     action: input.action,
     actorUserId: input.actor.userId,
-    metadata: { service: input.service, version: input.version ?? null },
+    metadata: {
+      service: input.service,
+      targetOrganizationId: input.targetOrganizationId ?? null,
+      version: input.version ?? null,
+    },
     organizationId: input.organizationId,
     outcome: input.outcome,
     requestId: input.actor.requestId,
@@ -232,6 +238,7 @@ export async function createIamPolicy(
           organizationId: null,
           outcome: "denied",
           service: await resolveAuditService(transaction, input.service),
+          targetOrganizationId: input.organizationId,
         });
         return { kind: "denied" as const };
       }
@@ -448,23 +455,36 @@ export async function getIamPolicyHistory(
   policyId: string,
   actor: Actor,
 ) {
-  const [policy] = await connection.db
-    .select()
-    .from(iamPolicies)
-    .where(eq(iamPolicies.id, policyId))
-    .limit(1);
-  if (!policy) throw new IamPolicyNotFoundError();
-  if (
-    !(await connection.db.transaction((transaction) =>
-      canManage(transaction, actor.userId, policy.organizationId),
-    ))
-  ) {
-    throw new IamPolicyAuthorizationError();
-  }
-  const versions = await connection.db
-    .select()
-    .from(iamPolicyVersions)
-    .where(eq(iamPolicyVersions.policyId, policyId))
-    .orderBy(asc(iamPolicyVersions.version));
-  return { policy, versions };
+  // F-06: wrap in a transaction so denied reads write an audit row, and
+  // collapse missing/forbidden into the same error (no existence oracle).
+  return connection.db.transaction(async (transaction) => {
+    const [policy] = await transaction
+      .select()
+      .from(iamPolicies)
+      .where(eq(iamPolicies.id, policyId))
+      .limit(1);
+    if (!policy) throw new IamPolicyNotFoundError();
+    if (!(await canManage(transaction, actor.userId, policy.organizationId))) {
+      // F-06/F-07: audit the denied read. org_id=null so the caller cannot pin
+      // authority; targetOrganizationId in metadata lets the targeted tenant
+      // see the probe (F-07).
+      await audit(transaction, {
+        action: "iam.policy.history",
+        actor,
+        organizationId: null,
+        outcome: "denied",
+        policyId: policy.id,
+        service: policy.service,
+        targetOrganizationId: policy.organizationId,
+      });
+      // Collapse to the same error as a missing row — no existence oracle.
+      throw new IamPolicyNotFoundError();
+    }
+    const versions = await transaction
+      .select()
+      .from(iamPolicyVersions)
+      .where(eq(iamPolicyVersions.policyId, policyId))
+      .orderBy(asc(iamPolicyVersions.version));
+    return { policy, versions };
+  });
 }

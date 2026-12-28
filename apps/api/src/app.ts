@@ -83,7 +83,12 @@ export const createApp = (
       const requestId = options.observability?.begin(request);
       if (requestId) set.headers["x-request-id"] = requestId;
     })
-    .onRequest(({ request }) => options.requestLimiter?.check(request))
+    .onRequest(({ request, server }) => {
+      // F-04: pass the TCP peer address to the rate limiter so it can verify
+      // whether forwarding headers come from a trusted proxy.
+      const peer = server?.requestIP(request)?.address;
+      return options.requestLimiter?.check(request, peer);
+    })
     .onAfterHandle(({ request, response, set }) =>
       options.requestLimiter?.observe(
         request,

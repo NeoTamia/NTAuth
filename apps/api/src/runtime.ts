@@ -22,13 +22,14 @@ import {
   createPasswordGuard,
   createRedisRateLimitStore,
   createRequestRateLimiter,
+  deriveSubKey,
 } from "./rate-limit";
 import { createApiObservability } from "./observability";
 import { createSigningKeyRoutes } from "./signing-keys";
 import { createServiceGrantRoutes } from "./service-grants";
 import { createUserRoutes } from "./users";
 
-export function createRuntime(environment: ApiEnvironment) {
+export async function createRuntime(environment: ApiEnvironment) {
   const logger = createStructuredLogger("api");
   const observability = createApiObservability({ logger });
   const database = createDatabase(environment.DATABASE_URL, { max: 5 });
@@ -57,6 +58,9 @@ export function createRuntime(environment: ApiEnvironment) {
   });
   const policyCache = createIamPermissionCache({ client: redis, connect: connectRedis, database });
   const rateLimitStore = createRedisRateLimitStore({ client: redis, connect: connectRedis });
+  // L-04: derive a domain-separated sub-key for rate-limit HMAC instead of
+  // using the master BETTER_AUTH_SECRET directly.
+  const rateLimitKeySecret = await deriveSubKey(environment.BETTER_AUTH_SECRET, "rate-limit-hmac");
   const requestLimiter = environment.RATE_LIMIT_ENABLED
     ? createRequestRateLimiter({
         configuration: {
@@ -69,7 +73,7 @@ export function createRuntime(environment: ApiEnvironment) {
           recoveryMax: environment.RATE_LIMIT_RECOVERY_MAX,
           recoveryWindowSeconds: environment.RATE_LIMIT_RECOVERY_WINDOW_SECONDS,
         },
-        keySecret: environment.BETTER_AUTH_SECRET,
+        keySecret: rateLimitKeySecret,
         store: rateLimitStore,
         trustedProxyCidrs: environment.TRUSTED_PROXY_CIDRS,
       })

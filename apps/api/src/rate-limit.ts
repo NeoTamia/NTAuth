@@ -1,5 +1,29 @@
 import type { RedisClientType } from "redis";
 
+/** L-04: derive a domain-separated sub-key from the master secret using HKDF.
+ *  Prevents cross-protocol attacks where the same key material is used for
+ *  different purposes (session signing, rate-limit HMAC, TOTP encryption). */
+export async function deriveSubKey(masterSecret: string, info: string): Promise<string> {
+  const masterKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(masterSecret),
+    "HKDF",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new TextEncoder().encode("ntauth-v1"),
+      info: new TextEncoder().encode(info),
+    },
+    masterKey,
+    256,
+  );
+  return Buffer.from(bits).toString("hex");
+}
+
 const CONSUME_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
 if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
@@ -208,6 +232,7 @@ type RequestScope = {
   lockout?: Rule["lockout"];
   ruleId: string;
   subjectKey: string;
+  subjectLockKey: string;
   ruleMax: number;
   windowSeconds: number;
   consumeSubjectInCheck: boolean;
@@ -317,31 +342,50 @@ function isTrustedProxy(ip: string, trustedCidrs: readonly string[]): boolean {
   return trustedCidrs.some((cidr) => cidrMatches(ip, cidr));
 }
 
-function clientAddress(request: Request, trustedCidrs: readonly string[]) {
+function clientAddress(request: Request, trustedCidrs: readonly string[], peerAddress?: string) {
+  // F-04: the TCP peer is the only trustworthy source of client identity.
+  // Forwarding headers are only honoured when the peer is a configured proxy.
+  if (peerAddress) {
+    const normalizedPeer = peerAddress.toLowerCase();
+    // Direct client (not a trusted proxy): use the peer address, ignore XFF.
+    if (!isTrustedProxy(normalizedPeer, trustedCidrs)) return normalizedPeer;
+    // Trusted proxy: walk the XFF chain right-to-left for the real client.
+    const forwarded = request.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const hops = forwarded
+        .split(",")
+        .map((h) => h.trim())
+        .filter(Boolean);
+      for (let i = hops.length - 1; i >= 0; i--) {
+        const value = hops[i];
+        if (!value || !/^[0-9a-f:.]{2,45}$/i.test(value)) continue;
+        const normalized = value.toLowerCase();
+        if (!isTrustedProxy(normalized, trustedCidrs)) return normalized;
+      }
+      // All hops are trusted proxies — fall back to the peer.
+      return normalizedPeer;
+    }
+    return normalizedPeer;
+  }
+  // No peer address available (e.g. non-Bun runtime). Fall back to header-based
+  // detection with the existing right-to-left walk. This is less secure but
+  // better than collapsing everyone into one bucket.
   if (trustedCidrs.length === 0) return "direct";
-  // Walk XFF chain from the RIGHT (most recent proxy append) to find the
-  // first untrusted hop. Skip entries that match trusted proxy CIDRs (M6).
-  // The leftmost entry is client-controlled and must not be trusted blindly.
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {
     const hops = forwarded
       .split(",")
       .map((h) => h.trim())
       .filter(Boolean);
-    // Walk from right to left, skipping trusted proxies
     for (let i = hops.length - 1; i >= 0; i--) {
       const value = hops[i];
       if (!value || !/^[0-9a-f:.]{2,45}$/i.test(value)) continue;
       const normalized = value.toLowerCase();
       if (!isTrustedProxy(normalized, trustedCidrs)) return normalized;
     }
-    // All hops are trusted proxies — the client is the leftmost entry
     const leftmost = hops[0];
     if (leftmost && /^[0-9a-f:.]{2,45}$/i.test(leftmost)) return leftmost.toLowerCase();
   }
-  // M-01(a): do NOT fall back to x-real-ip — it is trivially spoofable by any
-  // direct client. Without XFF, we cannot determine the client IP behind a
-  // proxy, so return "unknown" (shared bucket) rather than trusting a header.
   return "unknown";
 }
 
@@ -393,7 +437,7 @@ export function createRequestRateLimiter(options: {
   const scopes = new WeakMap<Request, RequestScope>();
   const configuredRules = rules(options.configuration ?? DEFAULT_RATE_LIMIT_CONFIGURATION);
 
-  async function check(request: Request) {
+  async function check(request: Request, peerAddress?: string) {
     const url = new URL(request.url);
     const pathname = normalizePathname(url.pathname);
     const rule = configuredRules.find(
@@ -407,26 +451,40 @@ export function createRequestRateLimiter(options: {
         ? subjectValue.trim().toLowerCase()
         : "unknown";
     const [ipHash, subjectHash] = await Promise.all([
-      keyedHash(options.keySecret, clientAddress(request, options.trustedProxyCidrs)),
+      keyedHash(options.keySecret, clientAddress(request, options.trustedProxyCidrs, peerAddress)),
       keyedHash(options.keySecret, normalizedSubject),
     ]);
     const prefix = `ntauth:rate-limit:${rule.id}`;
     const compositeKey = `${prefix}:lock:${subjectHash}:${ipHash}`;
     const subjectKey = `${prefix}:subject:${subjectHash}`;
+    // L-02: subject-level lock key — tracks failures across ALL IPs for this
+    // subject, preventing distributed attacks from bypassing the lockout.
+    const subjectLockKey = `${prefix}:subject-lock:${subjectHash}`;
     scopes.set(request, {
       compositeKey,
       lockout: rule.lockout,
       ruleId: rule.id,
       subjectKey,
+      subjectLockKey,
       ruleMax: rule.max,
       windowSeconds: rule.windowSeconds,
       consumeSubjectInCheck: rule.consumeSubjectInCheck ?? false,
     });
     try {
+      // Check composite lock first (per subject+IP), then subject lock (per subject).
       const lockedFor = rule.lockout ? await options.store.lockRetryAfter(compositeKey) : 0;
       if (lockedFor > 0) {
         scopes.delete(request);
         return rateLimitProblem(lockedFor, "locked");
+      }
+      // L-02: also check the subject-level lock (distributed attack protection).
+      // Uses a higher threshold (3x) since it spans all IPs.
+      if (rule.lockout) {
+        const subjectLockedFor = await options.store.lockRetryAfter(`${subjectLockKey}:lock`);
+        if (subjectLockedFor > 0) {
+          scopes.delete(request);
+          return rateLimitProblem(subjectLockedFor, "locked");
+        }
       }
 
       // 1. Consume IP bucket FIRST. If refused, return without touching the
@@ -475,7 +533,10 @@ export function createRequestRateLimiter(options: {
     if (!scope) return;
     try {
       if (status < 400) {
-        if (scope.lockout) await options.store.clearFailures(scope.compositeKey);
+        if (scope.lockout) {
+          await options.store.clearFailures(scope.compositeKey);
+          await options.store.clearFailures(`${scope.subjectLockKey}:failures`);
+        }
         return;
       }
       // Failed request: consume the subject bucket (unless already metered in
@@ -489,6 +550,15 @@ export function createRequestRateLimiter(options: {
           scope.compositeKey,
           scope.compositeKey,
           scope.lockout.threshold,
+          scope.lockout.windowSeconds,
+          scope.lockout.seconds,
+        );
+        // L-02: also record against the subject-level lock (3x threshold since
+        // it spans all IPs). Prevents distributed password guessing.
+        await options.store.recordFailure(
+          `${scope.subjectLockKey}:failures`,
+          `${scope.subjectLockKey}:lock`,
+          scope.lockout.threshold * 3,
           scope.lockout.windowSeconds,
           scope.lockout.seconds,
         );

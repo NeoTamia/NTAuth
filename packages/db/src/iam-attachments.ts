@@ -401,8 +401,18 @@ export async function listIamPolicyAttachments(
   const result = await connection.db.transaction(async (transaction) => {
     const policy = await loadPolicyScope(transaction, policyId);
     if (!policy) return { kind: "missing" as const };
-    if (!(await canManage(transaction, actor.userId, policy.organizationId)))
-      return { kind: "denied" as const };
+    if (!(await canManage(transaction, actor.userId, policy.organizationId))) {
+      // F-06: audit the denied read, then collapse to "missing" (no oracle).
+      await audit(transaction, {
+        action: "iam.policy.attachments.list",
+        actor,
+        organizationId: null,
+        outcome: "denied",
+        policyId: policy.id,
+        service: policy.service,
+      });
+      return { kind: "missing" as const };
+    }
     const attachments = await transaction
       .select()
       .from(iamPolicyAttachments)
@@ -412,7 +422,6 @@ export async function listIamPolicyAttachments(
     return { attachments, kind: "success" as const };
   });
   if (result.kind === "missing") throw new IamAttachmentNotFoundError();
-  if (result.kind === "denied") throw new IamAttachmentAuthorizationError();
   return result.attachments;
 }
 
