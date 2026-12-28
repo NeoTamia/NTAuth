@@ -397,7 +397,7 @@ function normalizePathname(pathname: string): string {
   return pathname;
 }
 
-async function requestInput(request: Request) {
+async function requestInput(request: Request): Promise<Record<string, unknown> | null> {
   const url = new URL(request.url);
   if (request.method === "GET") return Object.fromEntries(url.searchParams);
   const contentType = request.headers.get("content-type") ?? "";
@@ -410,7 +410,9 @@ async function requestInput(request: Request) {
       return Object.fromEntries(new URLSearchParams(await request.clone().text()));
     }
   } catch {
-    return {};
+    // M-03: return null on parse failure so check() can fail closed instead of
+    // silently bucketing into "unknown".
+    return null;
   }
   return {};
 }
@@ -445,6 +447,20 @@ export function createRequestRateLimiter(options: {
     );
     if (!rule) return;
     const input = await requestInput(request);
+    // M-03: fail closed when the body cannot be parsed for a rule that
+    // requires a subject. Silent fallback to "unknown" would collapse all
+    // malformed requests into one shared bucket (DoS or bypass).
+    if (input === null) {
+      return Response.json(
+        {
+          code: "invalid_request",
+          status: 400,
+          title: "Request body could not be parsed",
+          type: "urn:ntauth:error:invalid_request",
+        },
+        { status: 400 },
+      );
+    }
     const subjectValue = input[rule.subject];
     const normalizedSubject =
       typeof subjectValue === "string" && subjectValue.length <= 2_048

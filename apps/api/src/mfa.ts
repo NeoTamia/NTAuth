@@ -172,6 +172,7 @@ export function createMfaRoutes(options: {
         applicationSecret: options.applicationSecret,
         currentCode: request.headers.get("x-ntauth-totp") ?? undefined,
         issuer: "NTAuth",
+        requestId: safeRequestId(request.headers.get("x-request-id")),
         userId: current.user.id,
       });
       if (result.kind === "not_platform_admin")

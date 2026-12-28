@@ -123,9 +123,14 @@ export async function createRuntime(environment: ApiEnvironment) {
     auth,
     database,
   });
+  // H-02: derive a domain-separated sub-key for PasswordGuard HMAC.
+  const passwordGuardKeySecret = await deriveSubKey(
+    environment.BETTER_AUTH_SECRET,
+    "password-guard-hmac",
+  );
   const passwordGuard = environment.RATE_LIMIT_ENABLED
     ? createPasswordGuard({
-        keySecret: environment.BETTER_AUTH_SECRET,
+        keySecret: passwordGuardKeySecret,
         lockSeconds: environment.RATE_LIMIT_LOCKOUT_SECONDS,
         store: rateLimitStore,
         threshold: environment.RATE_LIMIT_LOCKOUT_THRESHOLD,

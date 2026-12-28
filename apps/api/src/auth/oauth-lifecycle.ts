@@ -285,17 +285,6 @@ type LogoutResult = {
   userId?: string;
 };
 
-function unverifiedAudience(token: string) {
-  try {
-    const payload = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as {
-      aud?: unknown;
-    };
-    return typeof payload.aud === "string" ? payload.aud : undefined;
-  } catch {
-    return;
-  }
-}
-
 export async function handleOidcLogout(
   auth: Auth,
   database: DatabaseConnection,
@@ -303,7 +292,10 @@ export async function handleOidcLogout(
 ): Promise<LogoutResult> {
   const query = new URL(request.url).searchParams;
   const idToken = query.get("id_token_hint");
-  const clientId = query.get("client_id") ?? (idToken ? unverifiedAudience(idToken) : undefined);
+  // M-01: require client_id as an explicit query parameter. Do NOT extract
+  // claims from id_token_hint before signature verification — that would let
+  // attackers probe which client_ids exist by crafting arbitrary JWTs.
+  const clientId = query.get("client_id");
   if (!idToken || !clientId) {
     return { response: oauthProblem(400, "invalid_request", "logout request is invalid") };
   }

@@ -75,7 +75,7 @@ describeWithDatabase("administrator TOTP step-up", () => {
     ).rejects.toBeInstanceOf(MfaEnrollmentRequiredError);
     const enrollment = await beginMfaEnrollment(
       connection,
-      { applicationSecret, issuer: "NTAuth", userId: adminId },
+      { applicationSecret, issuer: "NTAuth", requestId: "test-request-id", userId: adminId },
       now,
     );
     if (enrollment.kind !== "success") throw new Error("Expected enrollment success");
@@ -91,7 +91,7 @@ describeWithDatabase("administrator TOTP step-up", () => {
   test("elevates one session for ten minutes while keeping TOTP counters single-use", async () => {
     const enrollment = await beginMfaEnrollment(
       connection,
-      { applicationSecret, issuer: "NTAuth", userId: adminId },
+      { applicationSecret, issuer: "NTAuth", requestId: "test-request-id", userId: adminId },
       now,
     );
     if (enrollment.kind !== "success") throw new Error("Expected enrollment success");
@@ -196,7 +196,7 @@ describeWithDatabase("administrator TOTP step-up", () => {
     await connection.db.update(user).set({ status: "suspended" }).where(eq(user.id, adminId));
     const suspendedResult = await beginMfaEnrollment(
       connection,
-      { applicationSecret, issuer: "NTAuth", userId: adminId },
+      { applicationSecret, issuer: "NTAuth", requestId: "test-request-id", userId: adminId },
       now,
     );
     expect(suspendedResult.kind).toBe("not_platform_admin");

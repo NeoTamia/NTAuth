@@ -94,8 +94,34 @@ export async function generateTotpCode(secret: string, counter: number) {
   return String(binary % 1_000_000).padStart(6, "0");
 }
 
-async function encryptionKey(secret: string) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
+/** H-01: derive a domain-separated sub-key via HKDF before using it as an
+ *  encryption key. Prevents cross-protocol key reuse with the master secret. */
+async function deriveTotpSubKey(masterSecret: string): Promise<string> {
+  const masterKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(masterSecret),
+    "HKDF",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new TextEncoder().encode("ntauth-v1"),
+      info: new TextEncoder().encode("totp-encryption"),
+    },
+    masterKey,
+    256,
+  );
+  return Buffer.from(bits).toString("hex");
+}
+
+async function encryptionKey(secret: string, version: "v1" | "v2" = "v2") {
+  // v1: raw SHA-256(secret) — legacy, kept for decrypting existing secrets.
+  // v2: SHA-256(HKDF(secret, "totp-encryption")) — domain-separated (H-01).
+  const keyMaterial = version === "v2" ? await deriveTotpSubKey(secret) : secret;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(keyMaterial));
   return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
@@ -103,19 +129,20 @@ export async function encryptTotpSecret(secret: string, applicationSecret: strin
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const encrypted = await crypto.subtle.encrypt(
     { iv: nonce, name: "AES-GCM" },
-    await encryptionKey(applicationSecret),
+    await encryptionKey(applicationSecret, "v2"),
     new TextEncoder().encode(secret),
   );
-  return `v1:${Buffer.from(nonce).toString("base64url")}:${Buffer.from(encrypted).toString("base64url")}`;
+  return `v2:${Buffer.from(nonce).toString("base64url")}:${Buffer.from(encrypted).toString("base64url")}`;
 }
 
 async function decryptTotpSecret(value: string, applicationSecret: string) {
   const [version, nonce, ciphertext] = value.split(":");
-  if (version !== "v1" || !nonce || !ciphertext) throw new InvalidMfaChallengeError();
+  if ((version !== "v1" && version !== "v2") || !nonce || !ciphertext)
+    throw new InvalidMfaChallengeError();
   try {
     const decrypted = await crypto.subtle.decrypt(
       { iv: Buffer.from(nonce, "base64url"), name: "AES-GCM" },
-      await encryptionKey(applicationSecret),
+      await encryptionKey(applicationSecret, version),
       Buffer.from(ciphertext, "base64url"),
     );
     return new TextDecoder().decode(decrypted);
@@ -146,6 +173,7 @@ export async function beginMfaEnrollment(
     applicationSecret: string;
     currentCode?: string;
     issuer: string;
+    requestId: string;
     userId: string;
   },
   now = new Date(),
@@ -161,7 +189,7 @@ export async function beginMfaEnrollment(
     if (!identity) {
       await transaction`
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-        values (${input.userId}, 'mfa.enrollment.start', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, '{}'::jsonb)
+        values (${input.userId}, 'mfa.enrollment.start', 'user', ${input.userId}, 'denied', ${input.requestId}, '{}'::jsonb)
       `;
       return { kind: "not_platform_admin" };
     }
@@ -189,14 +217,14 @@ export async function beginMfaEnrollment(
       if (lockedUntil && lockedUntil > now) {
         await transaction`
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "locked" })}::jsonb)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "locked" })}::jsonb)
         `;
         return { kind: "locked", lockedUntil };
       }
       if (!input.currentCode) {
         await transaction`
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: "current_code_required" })}::jsonb)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: "current_code_required" })}::jsonb)
         `;
         return { kind: "current_code_required" };
       }
@@ -220,7 +248,7 @@ export async function beginMfaEnrollment(
         `;
         await transaction`
           insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${`mfa-enroll:${crypto.randomUUID()}`}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid_or_replayed_current_code", failedAttempts: newFailedAttempts })}::jsonb)
+          values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'denied', ${input.requestId}, ${JSON.stringify({ reason: shouldLock ? "locked" : "invalid_or_replayed_current_code", failedAttempts: newFailedAttempts })}::jsonb)
         `;
         return shouldLock
           ? { kind: "locked", lockedUntil: lockUntil ?? undefined }
@@ -234,7 +262,7 @@ export async function beginMfaEnrollment(
       `;
       await transaction`
         insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-        values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'success', ${`mfa-enroll:${crypto.randomUUID()}`}, '{}'::jsonb)
+        values (${input.userId}, 'mfa.enrollment.replace', 'user', ${input.userId}, 'success', ${input.requestId}, '{}'::jsonb)
       `;
     }
 
@@ -253,7 +281,7 @@ export async function beginMfaEnrollment(
     `;
     await transaction`
       insert into audit_events (actor_user_id, action, resource_type, resource_id, outcome, request_id, metadata)
-      values (${input.userId}, 'mfa.enrollment.start', 'user', ${input.userId}, 'success', ${`mfa-enroll:${crypto.randomUUID()}`}, '{}'::jsonb)
+      values (${input.userId}, 'mfa.enrollment.start', 'user', ${input.userId}, 'success', ${input.requestId}, '{}'::jsonb)
     `;
     const uri = new URL("otpauth://totp/NTAuth");
     uri.pathname = `/${encodeURIComponent(input.issuer)}:${encodeURIComponent(identity.email)}`;
